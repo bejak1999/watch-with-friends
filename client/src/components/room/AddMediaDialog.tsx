@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { api, type MediaItem, type StorageStats } from '../../lib/api';
+import { api, type MediaItem, type ResolvedLink, type StorageStats } from '../../lib/api';
 import { useApp } from '../../state/AppState';
 import { EmptyState, Field, Icon, Meter, Modal, Spinner } from '../ui';
 import { formatBytes, formatTime, sourceLabel } from '../../lib/format';
@@ -123,6 +123,8 @@ function LinkTab({
   const [items, setItems] = useState<MediaItem[] | null>(null);
   const [playlistTitle, setPlaylistTitle] = useState<string | null>(null);
   const [suggestedPlaylist, setSuggestedPlaylist] = useState<string | null>(null);
+  /** Why it cannot play in the room itself, when it needs the sync window. */
+  const [windowReason, setWindowReason] = useState<string | null>(null);
 
   const resolve = async (mode: 'auto' | 'playlist' = 'auto') => {
     if (!url.trim()) return;
@@ -131,11 +133,10 @@ function LinkTab({
     setItems(null);
     setPlaylistTitle(null);
     setSuggestedPlaylist(null);
+    setWindowReason(null);
     try {
-      const res = await api.post<{ items: MediaItem[]; playlistTitle?: string; suggestedPlaylistId?: string }>(
-        '/media/resolve',
-        { url: url.trim(), mode }
-      );
+      const res = await api.post<ResolvedLink>('/media/resolve', { url: url.trim(), mode });
+      setWindowReason(res.syncWindow?.reason ?? null);
       setItems(res.items);
       setPlaylistTitle(res.playlistTitle ?? null);
       setSuggestedPlaylist(res.suggestedPlaylistId ?? null);
@@ -154,7 +155,7 @@ function LinkTab({
           // Built from the server's provider registry, so it stays truthful
           // as sites are added.
           ['YouTube (video or playlist)', 'Vimeo', 'Twitch', ...providers.map((p) => p.label)].join(' · ') +
-          ' · direct .mp4/.webm/.m3u8'
+          ' · direct .mp4/.webm/.m3u8 · any other page in the sync window'
         }
       >
         <div className="row" style={{ gap: 8 }}>
@@ -181,6 +182,14 @@ function LinkTab({
           <button className="btn sm" onClick={() => resolve('playlist')} disabled={busy}>
             Import the whole playlist
           </button>
+        </div>
+      )}
+
+      {windowReason !== null && (
+        <div className="card small" style={{ padding: '10px 12px' }}>
+          <strong>This one plays in the sync window.</strong> The page cannot be embedded here, so everybody opens it in a
+          window of their own that follows the room. Works for pages with a normal video player.
+          {windowReason && <div className="tiny faint" style={{ marginTop: 4 }}>{windowReason}</div>}
         </div>
       )}
 

@@ -75,14 +75,19 @@ MediathekViewWeb, which indexes ARD, ZDF, 3sat, arte, ORF, SRF, DW and every reg
 channel at the same time — no API key needed. YouTube search needs a key; the
 Mediathek search does not.
 
+**Everything else** — a page that can be neither embedded nor restreamed still works
+in the [sync window](#-sync-window-for-everything-else-userscript).
+
 Adding another site is one file under `server/src/services/providers/`: match a URL,
 return metadata, optionally resolve a fresh stream at play time.
 
 > [!NOTE]
-> **No DRM support** — Netflix, Disney+ and friends will not work. That's a browser
-> restriction, not something any self-hosted app can get around. A handful of
-> public-broadcaster programmes are DRM protected too; those report a clear error
-> rather than failing silently.
+> **No DRM support in the room itself** — Netflix, Disney+ and friends cannot be shown
+> there. That's a browser restriction, not something any self-hosted app can get around.
+> A handful of public-broadcaster programmes are DRM protected too; those report a clear
+> error rather than failing silently. What is left is the
+> [sync window](#-sync-window-for-everything-else-userscript): everybody watches on the
+> site itself, with their own account.
 >
 > **Geo-blocking still applies.** Streams are fetched by the viewer's browser, not
 > by your server, so an ARD or SRF programme restricted to its country only plays
@@ -412,6 +417,63 @@ microphone and geolocation.
 | `D` | 🐞 Diagnostics overlay |
 | `F` | 🖥️ Fullscreen — seek, play, volume, speed, resolution and subtitles ride on the picture and fade out when the mouse stops |
 
+## 🪟 Sync window for everything else (userscript)
+
+Some videos can be neither embedded nor restreamed: age-restricted YouTube, uploaders who forbid embedding,
+sites with their own player. For those the room offers **Watch it in the sync window**. Everybody clicks once,
+the original page opens in a window of its own, and
+[`userscript/wwf-sync.user.js`](userscript/wwf-sync.user.js) keeps the player there in step with the room.
+
+- Play, pause, seek and speed work from both sides: the site's own buttons and keys steer the room, for
+  everybody who is allowed to.
+- The next video from the queue or playlist opens in the same window. Bookmarks, watched marks and *wait for
+  everyone* work as usual.
+- Whoever gets an ad does not lose the others: the room waits for a while, then you catch up.
+- Any link can be queued. If the room cannot play it, *Add media* says that it goes to the sync window.
+- `F11` hides the browser's address bar. The site's own fullscreen button works too.
+
+### Setup, once per person and browser
+
+**Chrome** (also Edge and other Chromium browsers)
+
+1. Install [Tampermonkey](https://www.tampermonkey.net/).
+2. Right-click its icon → *Manage extension* → turn on **Allow User Scripts**
+   ([why](https://www.tampermonkey.net/faq.php?q=Q209)). Without it, no userscript runs.
+3. Open `https://your-server/userscript/wwf-sync.user.js` — or click *Install the userscript* on the card in
+   the room — and confirm.
+4. Reload the room.
+
+**Firefox**
+
+1. Install [Tampermonkey](https://www.tampermonkey.net/).
+2. Install the script as in step 3 above and reload the room.
+3. Optional: Firefox blocks sound until you click, on every new site. To skip that click, open the site, click
+   the icon left of the address and set *Autoplay* to *Allow Audio and Video*.
+
+Take the script from your own server, not from GitHub: the server writes its address into it, and the script
+obeys only that address. Updates come from there as well, and the room says when yours is out of date.
+
+> [!NOTE]
+> Tampermonkey will tell you that the script runs on all sites. It has to, because any site can be the next
+> video. Outside the sync window it asks one question — *am I the sync window?* — and stops.
+
+### What it does not do
+
+It presses the buttons of a player you already have access to, nothing more. Age checks, sign-ins, paywalls,
+cookie banners and bot checks stay yours to answer, in the window; the room carries on and you join when the
+video runs. For age-restricted YouTube that means being signed in to YouTube in that browser.
+
+| | |
+|---|---|
+| ✅ Tested in Chrome and Firefox | YouTube (including ads), Bilibili, Nicovideo, TED, media.ccc.de, PeerTube, Internet Archive, and pages using Video.js, Plyr, hls.js, dash.js, DPlayer, MediaElement.js or Media Chrome |
+| ✅ Tested in Chrome only | the Vimeo player |
+| ❔ Built for, but never tested | Netflix |
+| ❔ Should work like any page with a normal player, never tested | Prime Video, Disney+, Crunchyroll, Joyn, RTL+ |
+| ❌ Cannot work | pages that draw their picture without a `<video>` element, and browsers without Tampermonkey (most phones) — the window says so |
+
+If a page does not play along, Admin → **Logs** has lines starting with `win-` from the `client` area: which
+player was found, and what it is waiting for.
+
 ## 🧩 Queue from YouTube (userscript)
 
 [`userscript/wwf-youtube.user.js`](userscript/wwf-youtube.user.js) is a Tampermonkey script that adds a button
@@ -560,6 +622,10 @@ npm run build       # production build
 npm start           # run the production build
 ```
 
+Browser tests for the room and the sync window, with real Chrome and Firefox, are in
+`userscript/test/`; [`lib.mjs`](userscript/test/lib.mjs) explains how to run them. They
+use a stand-in for Tampermonkey.
+
 <details>
 <summary>🏗️ How the sync actually works</summary>
 
@@ -662,9 +728,9 @@ directory should not be world-readable.
   there's no shared scrub bar.
 - ▶️ YouTube only accepts fixed playback rates, so drift is corrected by seeking. In
   practice that's an occasional small jump rather than continuous micro-adjustment.
-- 🚫 Videos whose uploader disabled embedding can't play. The player says so and you
-  can skip to the next item.
-- 🔒 No DRM, so paid streaming services are out.
+- 🚫 Videos whose uploader disabled embedding can't play in the room. Watch them in the
+  [sync window](#-sync-window-for-everything-else-userscript), or skip to the next item.
+- 🔒 No DRM in the room, so paid streaming services only work through the sync window.
 
 ---
 

@@ -72,6 +72,8 @@ COPY --from=build /app/server/dist ./server/dist
 COPY --from=build /app/server/package.json ./server/package.json
 COPY --from=build /app/client/dist ./client/dist
 COPY --from=build /app/package.json ./package.json
+# Served to viewers with this server's address filled in.
+COPY userscript/wwf-sync.user.js ./userscript/
 
 # The image runs unprivileged; the volume must be writable by uid 1000.
 RUN mkdir -p /data && chown -R node:node /data /app /opt/ytdlp

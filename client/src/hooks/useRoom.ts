@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Socket } from 'socket.io-client';
 import { getSocket, measureClockOffset } from '../lib/socket';
 import { PAGE_COMMIT } from '../lib/appVersion';
+import { isHidden, onHiddenChange } from '../lib/presence';
 import type { ChatMessage, MediaItem, Member, PlaybackState, QueueItem, RoomSnapshot } from '../lib/api';
 
 export type RoomStatus = 'connecting' | 'ready' | 'error' | 'kicked';
@@ -35,6 +36,11 @@ export interface RoomActions {
   reportBuffering(buffering: boolean): void;
   reportDuration(itemId: string, seconds: number): void;
   reportPosition(position: number): void;
+  /** Neither embed nor restream works here; the clock waits for the first sync window. */
+  reportElsewhere(itemId: string): void;
+  reportTitle(itemId: string, title: string): void;
+  /** Take the room to the page this viewer moved on to in their sync window. */
+  followPage(itemId: string, url: string, title: string): void;
 }
 
 export function useRoom(roomId: string | undefined) {
@@ -70,7 +76,7 @@ export function useRoom(roomId: string | undefined) {
     let cancelled = false;
 
     const join = () => {
-      const client = { commit: PAGE_COMMIT, hidden: document.visibilityState !== 'visible' };
+      const client = { commit: PAGE_COMMIT, hidden: isHidden() };
       socket.emit('room:join', { roomId, client }, (res: JoinResponse) => {
         if (cancelled) return;
         if (res?.error) {
@@ -173,8 +179,7 @@ export function useRoom(roomId: string | undefined) {
     socket.on('chat:typing', onTyping);
     socket.on('playlist:changed', onPlaylistChanged);
     // A tab in the background never holds the room up - the server has to know.
-    const onVisibility = () => socket.emit('player:visibility', { hidden: document.visibilityState !== 'visible' });
-    document.addEventListener('visibilitychange', onVisibility);
+    const stopWatching = onHiddenChange(() => socket.emit('player:visibility', { hidden: isHidden() }));
 
     if (socket.connected) onConnect();
     else socket.connect();
@@ -205,7 +210,7 @@ export function useRoom(roomId: string | undefined) {
       socket.off('sync:waiting', onWaiting);
       socket.off('chat:typing', onTyping);
       socket.off('playlist:changed', onPlaylistChanged);
-      document.removeEventListener('visibilitychange', onVisibility);
+      stopWatching();
     };
   }, [roomId]);
 
@@ -235,6 +240,9 @@ export function useRoom(roomId: string | undefined) {
       reportBuffering: (buffering) => emit('player:buffering', { buffering }),
       reportDuration: (itemId, seconds) => emit('media:duration', { itemId, duration: seconds }),
       reportPosition: (position) => emit('sync:report', { position }),
+      reportElsewhere: (itemId) => emit('player:elsewhere', { itemId }),
+      reportTitle: (itemId, title) => emit('media:title', { itemId, title }),
+      followPage: (itemId, url, title) => emit('player:follow', { itemId, url, title }),
     }),
     [emit]
   );

@@ -1,0 +1,9 @@
+<!doctype html><meta charset="utf-8"><title>Fixture: series</title>
+<video id="v" controls width="960" height="540"></video><button id="next" style="width:200px;height:60px">Next episode</button>
+<script>
+  // Like many series sites: one page, the address changes, autoplay at the end.
+  const v = document.getElementById('v'); const ep = () => Number(new URLSearchParams(location.search).get('ep') || 1);
+  const load = () => { document.title = `Fixture: series, episode ${ep()}`; v.src = ep() % 2 ? '/media/b.webm' : '/media/a.webm'; };
+  const next = () => { history.pushState({}, '', `?ep=${ep() + 1}`); load(); v.play(); };
+  document.getElementById('next').onclick = next; v.onended = () => setTimeout(next, 1500); load();
+</script>

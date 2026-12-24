@@ -55,6 +55,7 @@ const SOURCE_LABELS: Record<string, string> = {
   archive: 'Internet Archive',
   mediathek: 'Mediathek',
   direct: 'Direct link',
+  external: 'Sync window',
   upload: 'Uploaded',
 };
 
@@ -76,6 +77,7 @@ const SOURCE_ICONS: Record<string, string> = {
   archive: '🏛',
   mediathek: '📺',
   direct: '⇢',
+  external: '⧉',
   upload: '⬆',
 };
 

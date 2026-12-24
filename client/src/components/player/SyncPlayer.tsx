@@ -1,8 +1,11 @@
 import { useEffect, useImperativeHandle, useRef, useState, forwardRef } from 'react';
 import { api, type PlaybackState, type QueueItem } from '../../lib/api';
-import { createAdapter, type Adapter, type AudioInfo, type QualityOption } from './adapters';
+import { createAdapter, SyncWindowAdapter, type Adapter, type AdapterCallbacks, type AudioInfo, type PlayerIntent, type QualityOption } from './adapters';
+import { SyncWindowCard } from './SyncWindowCard';
 import { Icon } from '../ui';
 import { diag } from '../../lib/diag';
+import { isHidden, setWindowHidden } from '../../lib/presence';
+import { syncWindow, useSyncWindow, windowUrl } from '../../lib/syncWindow';
 
 /** Where a viewer can watch this themselves when the embed is refused. */
 function externalLink(item: QueueItem | null): string | null {
@@ -36,6 +39,8 @@ export interface SyncPlayerHandle {
   streamViaServer(): Promise<string | null>;
   /** Build the embed again, e.g. after signing in to YouTube in another tab. */
   reload(): void;
+  /** Watch this video on its own site instead. Call it from a click. */
+  openWindow(): void;
 }
 
 interface Props {
@@ -56,6 +61,7 @@ interface Props {
   onReport: (position: number) => void;
   /** May this viewer move the room? Decides jump propagation. */
   canControl: boolean;
+  canQueue: boolean;
   /** An extension moved our playhead; carry the room with us. */
   onExternalSeek: (position: number) => void;
   /** One-off explanation shown to the viewer. */
@@ -64,6 +70,15 @@ interface Props {
   onSkip: () => void;
   /** Tells the room when this viewer is watching a server-side restream. */
   onRestreaming: (active: boolean) => void;
+  /** This viewer's picture is in the sync window, not on this page. */
+  onInWindow: (active: boolean) => void;
+  /** Neither embed nor restream works for this viewer. */
+  onElsewhere: (itemId: string) => void;
+  /** The viewer used the controls of the site in the sync window. */
+  onIntent: (intent: PlayerIntent) => void;
+  /** They went on to another video over there. */
+  onFollowPage: (itemId: string, url: string, title: string) => void;
+  onTitle: (itemId: string, title: string) => void;
   /** The browser refused sound and the player fell back to muted. */
   onSoundBlocked: (blocked: boolean) => void;
   /**
@@ -117,6 +132,7 @@ export const SyncPlayer = forwardRef<SyncPlayerHandle, Props>(function SyncPlaye
     onReport,
     onQualities,
     canControl,
+    canQueue,
     onExternalSeek,
     onNotice,
     onCaptionsAvailable,
@@ -127,6 +143,11 @@ export const SyncPlayer = forwardRef<SyncPlayerHandle, Props>(function SyncPlaye
     onNeedsViewer,
     reachingPlayer,
     onReachPlayer,
+    onInWindow,
+    onElsewhere,
+    onIntent,
+    onFollowPage,
+    onTitle,
   },
   ref
 ) {
@@ -151,9 +172,43 @@ export const SyncPlayer = forwardRef<SyncPlayerHandle, Props>(function SyncPlaye
    */
   const needsViewer = useRef(false);
 
+  /**
+   * The sync window: always for a page that only works there, for a YouTube
+   * video once the viewer asked for it, and for every one after that while the
+   * window stays open - the next video belongs where the last one was.
+   */
+  const link = useSyncWindow();
+  const [windowFor, setWindowFor] = useState<string | null>(null);
+  const inWindow = Boolean(
+    item && windowUrl(item) && (item.source === 'external' || windowFor === item.id || link.window !== 'closed')
+  );
+  const openWindow = () => {
+    if (!item) return;
+    setWindowFor(item.id);
+    onElsewhere(item.id);
+    // Without the script the card explains what is missing instead.
+    if (link.script === 'ready') syncWindow.open();
+  };
+
   useEffect(() => {
-    onRestreaming(Boolean(restreamUrl));
-  }, [restreamUrl, onRestreaming]);
+    onRestreaming(Boolean(restreamUrl) && !inWindow);
+  }, [restreamUrl, inWindow, onRestreaming]);
+
+  useEffect(() => {
+    onInWindow(inWindow);
+  }, [inWindow, onInWindow]);
+
+  // Whoever watches over there is watching, however hidden this tab is.
+  useEffect(() => {
+    setWindowHidden(inWindow && link.window === 'open' ? link.hidden : null);
+  }, [inWindow, link.window, link.hidden]);
+  useEffect(
+    () => () => {
+      setWindowHidden(null);
+      syncWindow.leave();
+    },
+    []
+  );
 
   // Latest props read inside intervals without re-creating the player.
   const live = useRef({ playback, serverOffset, armed, volume, muted, item, canControl, captionsOn });
@@ -185,7 +240,7 @@ export const SyncPlayer = forwardRef<SyncPlayerHandle, Props>(function SyncPlaye
    */
   const reportStuck = (stuck: boolean, why: string) => {
     if (stuck === reportedBuffering.current) return;
-    if (stuck && document.visibilityState !== 'visible') return;
+    if (stuck && isHidden()) return;
     reportedBuffering.current = stuck;
     onBuffering(stuck);
     const adapter = adapterRef.current;
@@ -232,8 +287,8 @@ export const SyncPlayer = forwardRef<SyncPlayerHandle, Props>(function SyncPlaye
       ? { ...item, source: 'direct', sourceId: restreamUrl, url: restreamUrl }
       : item;
     const createdAt = Date.now();
-    diag('player-load', { source: playable.source, restream: Boolean(restreamUrl) });
-    const adapter = createAdapter(mount, playable, {
+    diag('player-load', { source: playable.source, restream: Boolean(restreamUrl), ...(inWindow ? { window: true } : {}) });
+    const callbacks: AdapterCallbacks = {
       onReady: () => {
         setReady(true);
         diag('player-ready', { source: playable.source, ms: Date.now() - createdAt });
@@ -275,6 +330,7 @@ export const SyncPlayer = forwardRef<SyncPlayerHandle, Props>(function SyncPlaye
               // is an age gate, a switched-off feature, or yt-dlp falling over.
               setLoadError(err instanceof Error ? err.message : message);
               onError(message);
+              onElsewhere(item.id);
             });
           return;
         }
@@ -292,7 +348,17 @@ export const SyncPlayer = forwardRef<SyncPlayerHandle, Props>(function SyncPlaye
         if (!needed) setLoadError(null);
         onNeedsViewer(needed, !needed);
       },
-    });
+      onStarted: (position, afterMs) => {
+        diag('video-started', { afterMs, window: true });
+        onStarted(item.id, position);
+      },
+      onStuck: (stuck, why) => reportStuck(stuck, why),
+      onReport: (position) => onReport(position),
+      onIntent: (intent) => onIntent(intent),
+      onFollowPage: (url, title) => onFollowPage(item.id, url, title),
+      onTitle: (title) => onTitle(item.id, title),
+    };
+    const adapter: Adapter = inWindow ? new SyncWindowAdapter(item, callbacks) : createAdapter(mount, playable, callbacks);
 
     adapterRef.current = adapter;
     return () => {
@@ -300,7 +366,14 @@ export const SyncPlayer = forwardRef<SyncPlayerHandle, Props>(function SyncPlaye
       if (adapterRef.current === adapter) adapterRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [item?.id, item?.source, item?.sourceId, restreamUrl, reloads]);
+  }, [item?.id, item?.source, item?.sourceId, restreamUrl, reloads, inWindow]);
+
+  /* ---- the sync window keeps itself in step; it only has to know the room ---- */
+  useEffect(() => {
+    if (inWindow) adapterRef.current?.follow?.({ playback, serverOffset, canControl, canFollow: canControl && canQueue });
+    else if (link.window !== 'closed') syncWindow.idle();
+    // Every heartbeat brings a new playback object, and the window needs those too.
+  }, [playback, serverOffset, canControl, canQueue, item?.id, item?.sourceId, inWindow, link.window]);
 
   /* ---- volume / mute ---- */
   useEffect(() => {
@@ -318,7 +391,7 @@ export const SyncPlayer = forwardRef<SyncPlayerHandle, Props>(function SyncPlaye
   /* ---- react to explicit play/pause/seek from the room ---- */
   useEffect(() => {
     const adapter = adapterRef.current;
-    if (!adapter || !adapter.ready) return;
+    if (!adapter || !adapter.ready || adapter.follow) return;
     if (!armed) {
       adapter.pause();
       return;
@@ -372,6 +445,7 @@ export const SyncPlayer = forwardRef<SyncPlayerHandle, Props>(function SyncPlaye
     let hiddenAt = 0;
     const onVisibility = () => {
       const adapter = adapterRef.current;
+      if (adapter?.follow) return;
       if (document.visibilityState !== 'visible') {
         hiddenAt = Date.now();
         // Going to the background releases the room: we are not watching.
@@ -426,6 +500,10 @@ export const SyncPlayer = forwardRef<SyncPlayerHandle, Props>(function SyncPlaye
       if (!adapter || !adapter.ready) return;
 
       const localTime = adapter.getTime();
+      if (adapter.follow) {
+        driftRef.current = localTime - expectedPosition(pb, off);
+        return;
+      }
       onReport(localTime);
 
       /**
@@ -591,6 +669,9 @@ export const SyncPlayer = forwardRef<SyncPlayerHandle, Props>(function SyncPlaye
     return () => window.clearInterval(timer);
   }, [onBuffering, onReport, onStarted, onExternalSeek, onNotice]);
 
+  const openWindowRef = useRef(openWindow);
+  openWindowRef.current = openWindow;
+
   useImperativeHandle(
     ref,
     () => ({
@@ -622,6 +703,7 @@ export const SyncPlayer = forwardRef<SyncPlayerHandle, Props>(function SyncPlaye
           return message;
         }
       },
+      openWindow: () => openWindowRef.current(),
       reload: () => {
         diag('player-reload');
         setReloads((n) => n + 1);
@@ -633,7 +715,20 @@ export const SyncPlayer = forwardRef<SyncPlayerHandle, Props>(function SyncPlaye
   return (
     <>
       <div className="player-mount" ref={mountRef} />
-      {loadError && !reachingPlayer && (
+      {inWindow && item && (
+        <SyncWindowCard
+          item={item}
+          link={link}
+          canControl={canControl}
+          canPlayHere={item.source !== 'external' && askingFor.current !== item.id}
+          onPlayHere={() => {
+            setWindowFor(null);
+            syncWindow.close();
+          }}
+          onSkip={onSkip}
+        />
+      )}
+      {loadError && !reachingPlayer && !inWindow && (
         <div className="stage-overlay">
           <div className="inner">
             <div style={{ fontSize: '1.8rem' }}>⚠️</div>
@@ -644,7 +739,16 @@ export const SyncPlayer = forwardRef<SyncPlayerHandle, Props>(function SyncPlaye
                 : 'Nothing here can fix this from inside the page - the site itself refused the embed.'}
             </div>
             <div className="row" style={{ gap: 8, marginTop: 4, flexWrap: 'wrap', justifyContent: 'center' }}>
-              {externalLink(item) && (
+              {windowUrl(item) && (
+                <button
+                  className="btn primary"
+                  onClick={openWindow}
+                  title="Opens the original page in its own window and keeps it in step with the room"
+                >
+                  <Icon name="expand" size={15} /> Watch it in the sync window
+                </button>
+              )}
+              {externalLink(item) && !windowUrl(item) && (
                 <a
                   className="btn"
                   href={externalLink(item)!}
@@ -665,7 +769,7 @@ export const SyncPlayer = forwardRef<SyncPlayerHandle, Props>(function SyncPlaye
                 </button>
               )}
               {canControl && (
-                <button className="btn primary" onClick={onSkip}>
+                <button className={windowUrl(item) ? 'btn' : 'btn primary'} onClick={onSkip}>
                   <Icon name="next" size={15} /> Skip for everyone
                 </button>
               )}

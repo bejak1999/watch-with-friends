@@ -31,6 +31,8 @@ import { creditWatchTime, logPlay } from './services/stats';
 import { createLogger } from './services/logger';
 import { describeBrowser } from './services/clientInfo';
 import { versionInfo } from './services/version';
+import { fallbackTitle, pageUrl } from './services/pageInfo';
+import { parseMediaUrl, resolveYoutubeVideo } from './services/media';
 import { markWatched, recordEpisode, recordProgress, resetProgress, setRoomPlaylist } from './services/playlistProgress';
 import type { MediaItem, PublicUser, RoomRole, RoomRow } from './types';
 
@@ -44,7 +46,7 @@ const clientLog = createLogger('client');
  * strings into the queue that every other viewer then renders and loads.
  */
 const queueItemSchema = z.object({
-  source: z.enum(['youtube', 'vimeo', 'twitch', 'twitch_live', 'ard', 'zdf', 'arte', 'srg', 'dailymotion', 'peertube', 'archive', 'mediathek', 'direct', 'upload']),
+  source: z.enum(['youtube', 'vimeo', 'twitch', 'twitch_live', 'ard', 'zdf', 'arte', 'srg', 'dailymotion', 'peertube', 'archive', 'mediathek', 'direct', 'external', 'upload']),
   sourceId: z.string().min(1).max(2000),
   url: z
     .string()
@@ -136,9 +138,21 @@ const startingSince = new Map<string, number>();
 /** After this the clock stands as it is; a late start is then a late joiner. */
 const START_WINDOW_MS = 15_000;
 
+/**
+ * Rooms whose video opens in a window of its own. Everybody has to click first,
+ * maybe sign in or answer a cookie prompt, so the clock waits for the first
+ * player much longer - otherwise the opening minutes run with nobody watching.
+ */
+const patientStart = new Set<string>();
+const PATIENT_START_MS = 10 * 60_000;
+
+function startWindow(roomId: string): number {
+  return patientStart.has(roomId) ? PATIENT_START_MS : START_WINDOW_MS;
+}
+
 function isStarting(roomId: string): boolean {
   const since = startingSince.get(roomId);
-  return since !== undefined && Date.now() - since < START_WINDOW_MS;
+  return since !== undefined && Date.now() - since < startWindow(roomId);
 }
 /**
  * `${roomId}:${userId}` -> a "left" line not posted yet. A background tab gets
@@ -205,6 +219,7 @@ export function forgetRoom(roomId: string): void {
   lastAdvance.delete(roomId);
   queueEnded.delete(roomId);
   startingSince.delete(roomId);
+  patientStart.delete(roomId);
 }
 
 /* ------------------------------------------------------------------ */
@@ -479,6 +494,8 @@ function selectItem(roomId: string, itemId: string | null, autoplay: boolean, pl
   lastAdvance.set(roomId, Date.now());
   if (itemId && autoplay) startingSince.set(roomId, Date.now());
   else startingSince.delete(roomId);
+  if (media?.source === 'external') patientStart.add(roomId);
+  else patientStart.delete(roomId);
   endWait(roomId);
   emitPlayback(roomId);
   broadcastQueue(roomId);
@@ -582,6 +599,8 @@ function overranTheEnd(
   payload: { position: number; stateAt: number; rate: number }
 ): boolean {
   if (!room.current_item_id) return false;
+  // The clock runs, but nobody has got the video open yet.
+  if (isStarting(roomId)) return false;
   const item = currentMedia(room);
   if (!item?.duration || item.duration <= 0 || item.source === 'twitch_live') return false;
   const at = payload.position + ((Date.now() - payload.stateAt) / 1000) * (payload.rate || 1);
@@ -662,6 +681,10 @@ function reconcileBuffering(roomId: string) {
     return Boolean(st?.buffering && !st.hidden);
   });
   const anyBuffering = buffering.length > 0;
+
+  // Nobody has the video open yet, so there is nothing to hold - and holding it
+  // would move the clock on by all the time that took. player:started looks again.
+  if (patientStart.has(roomId) && isStarting(roomId)) return;
 
   if (anyBuffering && room.is_playing === 1) {
     writePlayback(roomId, { isPlaying: false });
@@ -991,10 +1014,96 @@ export function initRealtime(httpServer: HttpServer): Server {
       startingSince.delete(room.id);
       const late = projectedPosition(room) - position;
       // Only ever back by the time it took to load, never to some other place.
-      if (!Number.isFinite(late) || late <= 0.3 || late > START_WINDOW_MS / 1000) return;
+      if (!Number.isFinite(late) || late <= 0.3 || late > startWindow(room.id) / 1000) {
+        // The clock stands as it is, but it counts from now on - say so.
+        emitPlayback(room.id);
+        return;
+      }
       writePlayback(room.id, { position });
       emitPlayback(room.id);
       log.info('clock set to the first player', { room: room.id, loadedInMs: Math.round(late * 1000) });
+      // Others may have said they are still loading before there was a clock to stop.
+      if (patientStart.has(room.id)) {
+        state.buffering = false;
+        reconcileBuffering(room.id);
+      }
+    });
+
+    /** The embed and the restream both failed here: this one needs the sync window. */
+    socket.on('player:elsewhere', (payload: { itemId?: string }) => {
+      const room = currentRoom();
+      if (!room || payload?.itemId !== room.current_item_id) return;
+      // Only while nobody's player has started it - otherwise the clock is right.
+      if (!startingSince.has(room.id) || patientStart.has(room.id)) return;
+      patientStart.add(room.id);
+      emitPlayback(room.id);
+      log.info('clock waits for the first sync window', { room: room.id, user: state.user.username });
+    });
+
+    /**
+     * Somebody with control moved on to another video inside their sync window -
+     * the site's own "next episode" button, usually. Take the room along.
+     */
+    socket.on('player:follow', async (payload: { itemId?: string; url?: string; title?: string }) => {
+      const before = currentRoom();
+      const url = pageUrl(String(payload?.url ?? ''));
+      // Two viewers whose sites both autoplay the next episode report it twice.
+      if (!before || !url || payload?.itemId !== before.current_item_id) return;
+      if (!guard('control') || !guard('queue') || !state.queueBucket.allow()) return;
+
+      const parsed = parseMediaUrl(url);
+      const item: MediaItem =
+        parsed.kind === 'youtube_video' && parsed.id
+          ? await resolveYoutubeVideo(parsed.id)
+          : {
+              source: 'external',
+              sourceId: url,
+              url,
+              title: String(payload?.title || '').trim().slice(0, 300) || fallbackTitle(url),
+              author: new URL(url).hostname.replace(/^www\./, ''),
+            };
+
+      const room = currentRoom();
+      if (!room || room.id !== before.id || room.current_item_id !== before.current_item_id) return;
+      const now = currentMedia(room);
+      if (now?.source === item.source && now.sourceId === item.sourceId) return;
+
+      // Already next in line? Then this is simply "next", bookmark and all.
+      const playlistId = room.playlist_id ?? null;
+      const nextId = playlistId
+        ? nextEpisodeId(playlistId, room.current_item_id, 'off')
+        : nextItemId(room.id, room.current_item_id, 'off');
+      const next = nextId
+        ? (db
+            .prepare(`SELECT source, source_id FROM ${playlistId ? 'playlist_items' : 'queue_items'} WHERE id = ?`)
+            .get(nextId) as { source: string; source_id: string } | undefined)
+        : undefined;
+      if (nextId && next?.source === item.source && next.source_id === item.sourceId) {
+        selectItem(room.id, nextId, true, playlistId);
+        return;
+      }
+
+      const created = addToQueue(room.id, state.user.id, [item], 'next');
+      if (!created[0]) return;
+      systemMessageTo(room.id, `${state.user.displayName} moved on to "${item.title}"`);
+      selectItem(room.id, created[0].id, true);
+    });
+
+    /** A page this server could not read has a proper name once somebody opened it. */
+    socket.on('media:title', (payload: { itemId?: string; title?: string }) => {
+      const room = currentRoom();
+      const title = String(payload?.title ?? '').replace(/\s+/g, ' ').trim().slice(0, 300);
+      if (!room || !title || payload?.itemId !== room.current_item_id) return;
+      const item = currentMedia(room);
+      if (item?.source !== 'external' || item.title !== fallbackTitle(item.sourceId) || item.title === title) return;
+      if (room.playlist_id) {
+        db.prepare('UPDATE playlist_items SET title = ? WHERE id = ? AND playlist_id = ?').run(title, item.id, room.playlist_id);
+        announcePlaylistChange(room.playlist_id);
+      } else {
+        db.prepare('UPDATE queue_items SET title = ? WHERE id = ? AND room_id = ?').run(title, item.id, room.id);
+        broadcastQueue(room.id);
+      }
+      emitPlayback(room.id);
     });
 
     /** Any viewer may report the end of a track; duplicates are ignored. */
@@ -1261,7 +1370,7 @@ export function initRealtime(httpServer: HttpServer): Server {
 
       // Keep the playlist's bookmark current, so leaving mid-episode and coming
       // back tomorrow lands in the right place. Queue videos have no bookmark.
-      if (payload && room.playlist_id && payload.item) {
+      if (payload && room.playlist_id && payload.item && !isStarting(roomId)) {
         const at = payload.position + (Date.now() - payload.stateAt) / 1000;
         recordProgress(
           room.playlist_id,
@@ -1277,6 +1386,8 @@ export function initRealtime(httpServer: HttpServer): Server {
         // One person with two tabs open is still one person watching.
         if (st && !st.buffering) watching.add(st.user.id);
       }
+      // Nobody has the video open yet, so nobody has watched anything either.
+      if (patientStart.has(roomId) && isStarting(roomId)) continue;
       if (watching.size > 0) creditWatchTime(roomId, watching, TICK_SECONDS);
     }
   }, TICK_SECONDS * 1000);

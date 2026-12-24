@@ -84,6 +84,8 @@ export type MediaSourceKind =
   | 'archive'
   | 'mediathek'
   | 'direct'
+  /** A web page everybody opens in their own sync window. */
+  | 'external'
   | 'upload';
 
 export interface MediaItem {
@@ -94,6 +96,15 @@ export interface MediaItem {
   author?: string | null;
   duration?: number | null;
   thumbnail?: string | null;
+}
+
+/** What POST /media/resolve makes of a link. */
+export interface ResolvedLink {
+  items: MediaItem[];
+  playlistTitle?: string;
+  suggestedPlaylistId?: string;
+  /** Set when nothing but the sync window can play it, with the reason why. */
+  syncWindow?: { reason: string };
 }
 
 export interface QueueItem extends MediaItem {

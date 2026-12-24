@@ -1,8 +1,9 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { requireAuth } from '../auth';
-import { MediaError, resolveMediaUrl, resolveYoutubePlaylist, searchYoutube, youtubeApiKey } from '../services/media';
+import { MediaError, NotAVideoError, parseMediaUrl, resolveMediaUrl, resolveYoutubePlaylist, searchYoutube, youtubeApiKey } from '../services/media';
 import { PROVIDERS_BY_ID, providerHints } from '../services/providers';
+import { externalItem } from '../services/pageInfo';
 import { searchMediathek } from '../services/providers/mediathek-search';
 
 export const mediaRouter = Router();
@@ -23,8 +24,19 @@ mediaRouter.post('/resolve', async (req, res) => {
     const result = await resolveMediaUrl(parsed.data.url, parsed.data.mode || 'auto');
     res.json(result);
   } catch (err) {
+    const message = err instanceof Error ? err.message : 'Could not read that link';
+    // Nothing this server can play, but still a web page: everybody can open it
+    // themselves in the sync window. A playlist that failed to import cannot.
+    const page =
+      parseMediaUrl(parsed.data.url).kind === 'youtube_playlist' || parsed.data.mode === 'playlist'
+        ? null
+        : await externalItem(parsed.data.url);
+    if (page) {
+      res.json({ items: [page], syncWindow: { reason: err instanceof NotAVideoError ? '' : message } });
+      return;
+    }
     const status = err instanceof MediaError ? err.status : 500;
-    res.status(status).json({ error: err instanceof Error ? err.message : 'Could not read that link' });
+    res.status(status).json({ error: message });
   }
 });
 

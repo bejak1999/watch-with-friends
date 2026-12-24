@@ -14,6 +14,8 @@ export default defineConfig({
     port: 5173,
     proxy: {
       '/api': { target: API_TARGET, changeOrigin: true },
+      '/userscript': { target: API_TARGET },
+      '/sync-window': { target: API_TARGET },
       '/socket.io': { target: API_TARGET, ws: true, changeOrigin: true },
     },
   },

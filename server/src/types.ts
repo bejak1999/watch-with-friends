@@ -12,6 +12,8 @@ export type MediaSource =
   | 'archive'
   | 'mediathek'
   | 'direct'
+  /** A web page each viewer opens in their own sync window. */
+  | 'external'
   | 'upload';
 
 export interface UserRow {

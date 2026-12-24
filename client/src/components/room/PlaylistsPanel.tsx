@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { api, type MediaItem, type PlaylistSummary, type QueueItem } from '../../lib/api';
+import { api, type MediaItem, type ResolvedLink, type PlaylistSummary, type QueueItem } from '../../lib/api';
 import { useApp } from '../../state/AppState';
 import { EmptyState, Field, Icon, Modal, Spinner, Toggle } from '../ui';
 import { formatTime, sourceLabel } from '../../lib/format';
@@ -375,7 +375,7 @@ function PlaylistVideos({
     setAdding(true);
     setOfferWhole(false);
     try {
-      const found = await api.post<{ items: MediaItem[]; suggestedPlaylistId?: string }>('/media/resolve', {
+      const found = await api.post<ResolvedLink>('/media/resolve', {
         url: link.trim(),
         mode,
       });
@@ -385,6 +385,7 @@ function PlaylistVideos({
       }
       await api.post(`/playlists/${id}/items`, { items: found.items });
       toast(`Added ${found.items.length} video${found.items.length === 1 ? '' : 's'} to "${name}"`, 'success');
+      if (found.syncWindow) toast('That page cannot be embedded - it will play in the sync window', 'info');
       // A video from inside a YouTube playlist: offer the rest of it too.
       if (mode === 'auto' && found.suggestedPlaylistId) setOfferWhole(true);
       else setLink('');
@@ -588,11 +589,12 @@ function NewPlaylistModal({
       // imported as the whole list - that is what starting a playlist from a
       // link almost always means.
       const wantsList = /[?&]list=/.test(link);
-      const res = await api.post<{ items: MediaItem[]; playlistTitle?: string }>('/media/resolve', {
+      const res = await api.post<ResolvedLink>('/media/resolve', {
         url: link.trim(),
         mode: wantsList ? 'playlist' : 'auto',
       });
       setFound(res.items);
+      if (res.syncWindow) toast('That page cannot be embedded - it will play in the sync window', 'info');
       if (!name.trim() && res.playlistTitle) setName(res.playlistTitle);
       else if (!name.trim() && res.items.length === 1) setName(res.items[0].title.slice(0, 80));
     } catch (err) {

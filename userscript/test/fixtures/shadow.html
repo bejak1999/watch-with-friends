@@ -1,0 +1,3 @@
+<!doctype html><meta charset="utf-8"><title>Fixture: shadow DOM</title><div id="outer"></div>
+<script>const inner = document.getElementById('outer').attachShadow({ mode: 'open' }).appendChild(document.createElement('div'));
+inner.attachShadow({ mode: 'open' }).innerHTML = '<video id="v" src="/media/a.webm" controls width="960" height="540"></video>';</script>

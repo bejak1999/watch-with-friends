@@ -24,7 +24,7 @@ export const playlistsRouter = Router();
 playlistsRouter.use(requireAuth);
 
 const itemSchema = z.object({
-  source: z.enum(['youtube', 'vimeo', 'twitch', 'twitch_live', 'ard', 'zdf', 'arte', 'srg', 'dailymotion', 'peertube', 'archive', 'mediathek', 'direct', 'upload']),
+  source: z.enum(['youtube', 'vimeo', 'twitch', 'twitch_live', 'ard', 'zdf', 'arte', 'srg', 'dailymotion', 'peertube', 'archive', 'mediathek', 'direct', 'external', 'upload']),
   sourceId: z.string().min(1).max(2000),
   url: z.string().max(2000).nullish(),
   title: z.string().min(1).max(300),

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { api, type MediaItem, type PlaylistProgress, type PlaylistSummary, type RoomSummary } from '../lib/api';
+import { api, type MediaItem, type ResolvedLink, type PlaylistProgress, type PlaylistSummary, type RoomSummary } from '../lib/api';
 import { useApp } from '../state/AppState';
 import { EmptyState, Field, Icon, Modal, Spinner, Toggle } from '../components/ui';
 import { formatTime, relativeTime, sourceLabel } from '../lib/format';
@@ -289,12 +289,13 @@ function PlaylistDetailModal({
     if (!addUrl.trim()) return;
     setBusy(true);
     try {
-      const res = await api.post<{ items: MediaItem[] }>('/media/resolve', { url: addUrl.trim() });
+      const res = await api.post<ResolvedLink>('/media/resolve', { url: addUrl.trim() });
       await api.post(`/playlists/${id}/items`, { items: res.items });
       setAddUrl('');
       load();
       onChanged();
       toast(`Added ${res.items.length} item${res.items.length === 1 ? '' : 's'}`, 'success');
+      if (res.syncWindow) toast('That page cannot be embedded - it will play in the sync window', 'info');
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Could not add that', 'error');
     } finally {

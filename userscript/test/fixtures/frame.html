@@ -1,0 +1,4 @@
+<!doctype html><meta charset="utf-8"><title>Fixture: player on another domain</title><h1>Host page</h1>
+<iframe allow="autoplay; fullscreen" width="980" height="560"></iframe>
+<script>const port = Number(location.port) + 1;
+document.querySelector('iframe').src = `http://localhost:${port}/plain.html`;</script>

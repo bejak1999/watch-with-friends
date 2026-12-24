@@ -15,6 +15,7 @@ import { adminRouter } from './routes/admin';
 import { avatarRouter } from './routes/avatars';
 import { statsRouter } from './routes/stats';
 import { restreamRouter } from './routes/restream';
+import { syncScriptVersion, syncWindowPage, userscriptRouter } from './routes/userscript';
 import { initRealtime } from './realtime';
 import { sweepExpired } from './services/rateLimit';
 import { createLogger, currentLogLevel } from './services/logger';
@@ -87,7 +88,7 @@ app.get('/api/version', requireAuth, (req, res) => {
 });
 
 app.get('/api/config', (_req, res) => {
-  res.json({ siteName: getSetting('site_name') });
+  res.json({ siteName: getSetting('site_name'), syncScript: syncScriptVersion() });
 });
 
 app.use('/api/auth', authRouter);
@@ -103,6 +104,10 @@ app.use('/api/restream', restreamRouter);
 app.use('/api', (_req, res) => {
   res.status(404).json({ error: 'Unknown endpoint' });
 });
+
+// ---- sync window: the userscript and the page it starts from ----
+app.use('/userscript', userscriptRouter);
+app.get('/sync-window', syncWindowPage);
 
 // ---- static client (production build) ----
 if (fs.existsSync(config.clientDir)) {

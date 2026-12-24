@@ -3,7 +3,7 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { useApp } from '../state/AppState';
 import { useRoom } from '../hooks/useRoom';
 import { SyncPlayer, expectedPosition, type SyncPlayerHandle } from '../components/player/SyncPlayer';
-import type { QualityOption } from '../components/player/adapters';
+import type { PlayerIntent, QualityOption } from '../components/player/adapters';
 import { QueuePanel } from '../components/room/QueuePanel';
 import { PlaylistsPanel } from '../components/room/PlaylistsPanel';
 import { ChatPanel } from '../components/room/ChatPanel';
@@ -85,6 +85,8 @@ export function RoomPage() {
   const [debugOpen, setDebugOpen] = useState(false);
   /** True while this viewer's picture is coming through the server, not the site. */
   const [restreaming, setRestreaming] = useState(false);
+  /** The picture is in the sync window; this page only shows a card for it. */
+  const [inWindow, setInWindow] = useState(false);
   /** The browser refused sound, so the player is muted until someone clicks. */
   const [soundBlocked, setSoundBlocked] = useState(false);
   /** The embed will not start until this viewer answers it - a bot check, a sign-in. */
@@ -128,7 +130,7 @@ export function RoomPage() {
       // Position 0 is a real position, so ask whether the player is loaded
       // rather than treating a falsy time as "no reading yet".
       const player = playerRef.current;
-      setLocalTime(player?.isReady() ? player.getTime() : expectedPosition(playback, serverOffset));
+      setLocalTime(player?.isReady() ? player.getTime() : roomTime(playback, serverOffset));
       setLoadedTime(player?.getBuffered() ?? 0);
     }, 250);
     return () => window.clearInterval(timer);
@@ -235,7 +237,7 @@ export function RoomPage() {
 
   const currentPosition = () => {
     const player = playerRef.current;
-    return player?.isReady() ? player.getTime() : expectedPosition(playback, serverOffset);
+    return player?.isReady() ? player.getTime() : roomTime(playback, serverOffset);
   };
 
   const togglePlay = () => {
@@ -290,6 +292,17 @@ export function RoomPage() {
   const onExternalSeek = useCallback(
     (position: number) => {
       actions.seek(position);
+    },
+    [actions]
+  );
+
+  /** The site's own buttons in the sync window steer the room, like ours do. */
+  const onIntent = useCallback(
+    (intent: PlayerIntent) => {
+      if (intent.type === 'play') actions.play(intent.position);
+      else if (intent.type === 'pause') actions.pause(intent.position);
+      else if (intent.type === 'seek') actions.seek(intent.position);
+      else actions.setRate(intent.rate);
     },
     [actions]
   );
@@ -459,6 +472,12 @@ export function RoomPage() {
             onCaptionsAvailable={setCaptionsAvailable}
             captionsOn={captionsOn}
             canControl={canControl}
+            canQueue={canQueue}
+            onInWindow={setInWindow}
+            onElsewhere={actions.reportElsewhere}
+            onIntent={onIntent}
+            onFollowPage={actions.followPage}
+            onTitle={actions.reportTitle}
             onExternalSeek={onExternalSeek}
             onNotice={onNotice}
             onSkip={() => actions.next()}
@@ -474,7 +493,7 @@ export function RoomPage() {
             <div className="click-shield" onClick={togglePlay} onDoubleClick={toggleFullscreen} />
           )}
 
-          {playerNeedsViewer && armed && !reachingPlayer && !restreaming && !playerFailed && (
+          {playerNeedsViewer && armed && !reachingPlayer && !restreaming && !playerFailed && !inWindow && (
             <div className="player-needs-you">
               <div className="small" style={{ fontWeight: 600 }}>
                 YouTube won't start for you. Is it asking you something - like signing in to prove you're not a bot?
@@ -491,6 +510,13 @@ export function RoomPage() {
                   title="Your own picture comes through the server instead of YouTube's embed - nobody else is affected"
                 >
                   <Icon name="sync" size={14} /> {switchingToServer ? 'Asking the server…' : 'Stream it via the server'}
+                </button>
+                <button
+                  className="btn sm"
+                  onClick={() => playerRef.current?.openWindow()}
+                  title="Opens YouTube in its own window and keeps it in step with the room - nobody else is affected"
+                >
+                  <Icon name="expand" size={14} /> Use the sync window
                 </button>
               </div>
             </div>
@@ -511,7 +537,7 @@ export function RoomPage() {
             </div>
           )}
 
-          {currentItem && !armed && !playerFailed && (
+          {currentItem && !armed && !playerFailed && !inWindow && (
             <div className="stage-overlay">
               <div className="inner">
                 <div style={{ fontSize: '2.2rem' }}>🍿</div>
@@ -526,7 +552,7 @@ export function RoomPage() {
             </div>
           )}
 
-          {soundBlocked && armed && !playerNeedsViewer && !reachingPlayer && (
+          {soundBlocked && armed && !playerNeedsViewer && !reachingPlayer && !inWindow && (
             // A click is exactly what the browser wants before it allows sound.
             <button className="sound-blocked" onClick={() => playerRef.current?.unmute()}>
               <Icon name="mute" size={16} /> The browser blocked the sound - click to turn it on
@@ -597,7 +623,7 @@ export function RoomPage() {
                 <button className="btn ghost icon" onClick={() => actions.next()} title="Next (n)" disabled={!canControl}>
                   <Icon name="next" size={16} />
                 </button>
-                <button className="btn ghost icon" onClick={() => setMuted((m) => !m)} title="Mute (m)">
+                <button className="btn ghost icon" onClick={() => setMuted((m) => !m)} disabled={inWindow} title={inWindow ? 'The sync window has its own volume' : 'Mute (m)'}>
                   <Icon name={muted || volume === 0 ? 'mute' : 'volume'} size={16} />
                 </button>
                 <input
@@ -607,6 +633,7 @@ export function RoomPage() {
                   max={1}
                   step={0.01}
                   value={muted ? 0 : volume}
+                  disabled={inWindow}
                   onChange={(e) => {
                     setVolume(Number(e.target.value));
                     setMuted(false);
@@ -733,7 +760,7 @@ export function RoomPage() {
             </div>
 
             <div className="row secondary-controls" style={{ gap: 4 }}>
-              <button className="btn ghost icon" onClick={() => setMuted((m) => !m)} title="Mute (m)">
+              <button className="btn ghost icon" onClick={() => setMuted((m) => !m)} disabled={inWindow} title={inWindow ? 'The sync window has its own volume' : 'Mute (m)'}>
                 <Icon name={muted || volume === 0 ? 'mute' : 'volume'} size={17} />
               </button>
               <input
@@ -743,6 +770,7 @@ export function RoomPage() {
                 max={1}
                 step={0.01}
                 value={muted ? 0 : volume}
+                disabled={inWindow}
                 onChange={(e) => {
                   setVolume(Number(e.target.value));
                   if (muted) setMuted(false);
@@ -876,6 +904,11 @@ export function RoomPage() {
 /* ---------------------------------------------------------------- */
 /* Scrubber                                                          */
 /* ---------------------------------------------------------------- */
+
+/** The room's clock - which only starts to count once somebody has the video running. */
+function roomTime(playback: PlaybackState, serverOffset: number): number {
+  return playback.starting ? playback.position : expectedPosition(playback, serverOffset);
+}
 
 function Scrubber({
   progress,

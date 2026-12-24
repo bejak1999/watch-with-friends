@@ -1,0 +1,7 @@
+<!doctype html><meta charset="utf-8"><title>Fixture: player after a click</title>
+<button id="start" style="width:300px;height:80px">Start</button><div id="box"></div>
+<video src="/media/b.webm" muted loop autoplay width="300" height="170"></video>
+<script>document.getElementById('start').onclick = () => {
+  const v = Object.assign(document.createElement('video'), { id: 'v', src: '/media/a.webm', width: 960, height: 540, controls: true });
+  document.getElementById('box').append(v); v.play();
+};</script>

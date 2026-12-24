@@ -8,6 +8,9 @@ export class MediaError extends Error {
   }
 }
 
+/** An ordinary web page: nothing to play here, but nothing went wrong either. */
+export class NotAVideoError extends MediaError {}
+
 export interface ResolvedStream {
   url: string;
   mimeType: string;

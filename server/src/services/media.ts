@@ -2,7 +2,7 @@ import { config } from '../config';
 import { getSetting } from '../db';
 import { isSafeToFetch } from './ssrf';
 import { matchProvider } from './providers';
-import { MediaError } from './providers/types';
+import { MediaError, NotAVideoError } from './providers/types';
 import { createLogger } from './logger';
 import type { MediaItem } from '../types';
 
@@ -14,7 +14,7 @@ export function youtubeApiKey(): string {
 
 // One shared error class, so `instanceof` still holds for provider failures
 // and their HTTP status is not flattened to 500 on the way out.
-export { MediaError } from './providers/types';
+export { MediaError, NotAVideoError } from './providers/types';
 
 /* ------------------------------------------------------------------ */
 /* URL parsing                                                         */
@@ -368,7 +368,7 @@ export async function resolveDirect(rawUrl: string): Promise<MediaItem> {
     // arbitrary host - so never probe anything on the local network.
     const verdict = await isSafeToFetch(rawUrl);
     if (!verdict.safe) {
-      throw new MediaError(
+      throw new NotAVideoError(
         'That link has no recognisable video extension, and this server will not probe ' +
           `addresses on its own network (${verdict.reason}). Link directly to a .mp4, .webm or .m3u8 file instead.`
       );
@@ -391,7 +391,7 @@ export async function resolveDirect(rawUrl: string): Promise<MediaItem> {
   }
 
   if (!looksPlayable) {
-    throw new MediaError(
+    throw new NotAVideoError(
       'That link is not a recognised video. Supported: YouTube, Vimeo, Twitch, or a direct .mp4/.webm/.m3u8 URL.'
     );
   }

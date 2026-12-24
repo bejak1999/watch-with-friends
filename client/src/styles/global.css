@@ -1944,3 +1944,20 @@ img.avatar { object-fit: cover; }
   [data-layout='portrait'] .update-link .tiny { display: none; }
   [data-layout='portrait'] .sidebar-brand { padding-right: 6px; }
 }
+
+/* ---- sync window: the card where the picture would be ---- */
+.sync-window-card { background: var(--bg); backdrop-filter: none; overflow-y: auto; }
+.sync-window-card .inner { max-width: 440px; }
+.sync-window-card .spinner { display: inline-block; }
+.sync-window-thumb {
+  width: min(220px, 50%);
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  border-radius: var(--radius);
+  opacity: 0.85;
+}
+.sync-window-steps { margin: 0; padding-left: 20px; text-align: left; display: grid; gap: 6px; }
+/* Short stages (portrait layout, phones) need the room for the buttons. */
+@media (max-height: 620px), (max-width: 620px) {
+  .sync-window-thumb { display: none; }
+}

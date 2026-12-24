@@ -1,10 +1,18 @@
 import type { QueueItem } from '../../lib/api';
 import { diag } from '../../lib/diag';
+import { isHidden } from '../../lib/presence';
+import { syncWindow, type RoomClock, type WindowEvent, type WindowPhase } from '../../lib/syncWindow';
 
 const isVisible = () => document.visibilityState === 'visible';
 /** The page has had a click or key press: browsers then allow sound, even in a background tab. */
 const hadGesture = () =>
   Boolean((navigator as Navigator & { userActivation?: { hasBeenActive: boolean } }).userActivation?.hasBeenActive);
+
+export interface PlayerIntent {
+  type: 'play' | 'pause' | 'seek' | 'rate';
+  position: number;
+  rate: number;
+}
 
 export interface QualityOption {
   id: string;
@@ -36,6 +44,15 @@ export interface AdapterCallbacks {
    * false the first time the player actually plays.
    */
   onNeedsViewer?: (needed: boolean) => void;
+  /** The rest is for players that keep themselves in step (see Adapter.follow). */
+  onStarted?: (position: number, afterMs: number) => void;
+  onStuck?: (stuck: boolean, why: string) => void;
+  onReport?: (position: number) => void;
+  /** The viewer used the site's own controls. */
+  onIntent?: (intent: PlayerIntent) => void;
+  /** The viewer went on to another video over there. */
+  onFollowPage?: (url: string, title: string) => void;
+  onTitle?: (title: string) => void;
   /**
    * `kind` matters: an embed refusal is the one failure the app can route
    * around, by streaming the video through the server instead.
@@ -81,6 +98,11 @@ export interface Adapter {
   recover?(): void;
   /** A snapshot of the player's own state, for diagnostics. */
   describe?(): Record<string, unknown>;
+  /**
+   * This player keeps itself on the room's clock - it runs in another window,
+   * with timers that work. It is handed every change instead of being driven.
+   */
+  follow?(clock: RoomClock): void;
   destroy(): void;
 }
 
@@ -1166,6 +1188,150 @@ class HtmlAdapter implements Adapter {
     this.video.removeAttribute('src');
     this.video.load();
     this.mount.replaceChildren();
+  }
+}
+
+/* ---------------------------------------------------------------- */
+/* Sync window                                                       */
+/* ---------------------------------------------------------------- */
+
+/** A new page, or its player, is on its way. */
+const PAGE_LOADING: ReadonlySet<WindowPhase> = new Set<WindowPhase>(['loading', 'leaving', 'starting']);
+const IN_STEP: ReadonlySet<WindowPhase> = new Set<WindowPhase>(['playing', 'paused', 'waiting', 'ended']);
+/** The same patience an embed gets before a slow start holds the room. */
+const PAGE_GRACE_MS = 5000;
+
+/**
+ * The original site in a window of its own. The userscript over there does the
+ * syncing; this end passes the room's state out and what happens there back in.
+ * All of it runs on incoming messages, never on a timer that matters: this tab
+ * is usually behind the window, where timers all but stop.
+ */
+export class SyncWindowAdapter implements Adapter {
+  readonly kind = 'window';
+  readonly supportsRate = true;
+  readonly supportsFineRate = true;
+
+  private clock: RoomClock | null = null;
+  private stop: () => void;
+  private loadingSince = 0;
+  private pageStuck = false;
+  private playerStuck = false;
+  private saidStuck = false;
+  private durationSent = false;
+  private lastReport = 0;
+
+  constructor(
+    private item: QueueItem,
+    private cb: AdapterCallbacks
+  ) {
+    this.stop = syncWindow.onEvent((e) => this.onEvent(e));
+  }
+
+  get ready() { return syncWindow.reading(this.item.id) !== null; }
+  get isLive() { return syncWindow.reading(this.item.id)?.live ?? false; }
+
+  follow(clock: RoomClock) {
+    this.clock = clock;
+    syncWindow.follow(this.item, clock);
+    this.checkLoading();
+  }
+
+  private onEvent(e: WindowEvent) {
+    if (e.type === 'diag') {
+      this.onStatus();
+      return;
+    }
+    if (e.itemId !== undefined && e.itemId !== this.item.id) return;
+    const position = Number(e.position) || 0;
+    switch (e.type) {
+      case 'started':
+        this.cb.onStarted?.(position, e.afterMs ?? 0);
+        break;
+      case 'stuck':
+        this.playerStuck = Boolean(e.stuck);
+        this.sayStuck(e.why ?? '');
+        break;
+      case 'ended':
+        this.cb.onEnded();
+        break;
+      case 'follow':
+        if (e.url) this.cb.onFollowPage?.(e.url, e.title ?? '');
+        break;
+      case 'title':
+        if (e.title) this.cb.onTitle?.(e.title);
+        break;
+      default:
+        this.cb.onIntent?.({ type: e.type, position, rate: Number(e.rate) || 1 });
+    }
+  }
+
+  private onStatus() {
+    this.checkLoading();
+    const now = syncWindow.reading(this.item.id);
+    if (!now) return;
+    if (!this.durationSent && now.duration > 0 && IN_STEP.has(now.phase)) {
+      this.durationSent = true;
+      this.cb.onDuration(now.duration);
+    }
+    if (!now.live && IN_STEP.has(now.phase) && Date.now() - this.lastReport > 900) {
+      this.lastReport = Date.now();
+      this.cb.onReport?.(now.time);
+    }
+  }
+
+  /** A page that takes its time is a viewer who is loading, like a slow embed. */
+  private checkLoading() {
+    const link = syncWindow.snapshot();
+    const loading =
+      link.window === 'opening' ||
+      (link.window === 'open' && (link.itemId !== this.item.id || (link.phase !== null && PAGE_LOADING.has(link.phase))));
+    if (!loading) this.loadingSince = 0;
+    else if (!this.loadingSince) this.loadingSince = Date.now();
+    // A window that closed or asks its viewer for something holds nobody up.
+    if (link.window === 'closed') this.playerStuck = false;
+    const wanted = Boolean(this.clock?.playback.isPlaying || this.clock?.playback.waiting);
+    this.pageStuck = loading && wanted && Date.now() - this.loadingSince > PAGE_GRACE_MS;
+    this.sayStuck('page loading');
+  }
+
+  private sayStuck(why: string) {
+    const stuck = this.pageStuck || this.playerStuck;
+    if (stuck === this.saidStuck || (stuck && isHidden())) return;
+    this.saidStuck = stuck;
+    this.cb.onStuck?.(stuck, why);
+  }
+
+  getTime() {
+    const now = syncWindow.reading(this.item.id);
+    if (now) return now.time;
+    const p = this.clock?.playback;
+    if (!p) return 0;
+    if (!p.isPlaying || p.starting) return p.position;
+    return p.position + (Math.max(0, Date.now() + this.clock!.serverOffset - p.stateAt) / 1000) * (p.rate || 1);
+  }
+
+  getDuration() { return syncWindow.reading(this.item.id)?.duration ?? 0; }
+  getBuffered() { return syncWindow.reading(this.item.id)?.buffered ?? 0; }
+  getAudioInfo(): AudioInfo {
+    return { muted: syncWindow.reading(this.item.id)?.muted ?? false, audioBytes: null, hasAudio: null };
+  }
+
+  describe() {
+    const link = syncWindow.snapshot();
+    return { player: 'window', phase: link.phase, host: link.host, windowHidden: link.hidden };
+  }
+
+  /* The window acts on the room's state itself, and has its own volume control. */
+  play() {}
+  pause() {}
+  seek() {}
+  setRate() {}
+  setVolume() {}
+  setMuted() {}
+
+  destroy() {
+    this.stop();
   }
 }
 
