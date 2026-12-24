@@ -15,6 +15,7 @@ import { formatTime, sourceLabel } from '../lib/format';
 import type { MediaItem, Member, PlaybackState, QueueItem, RoomSnapshot } from '../lib/api';
 import { recentDiag } from '../lib/diag';
 import { PAGE_COMMIT } from '../lib/appVersion';
+import { useLayoutMode } from '../lib/layoutMode';
 
 type Tab = 'queue' | 'playlists' | 'chat' | 'people';
 
@@ -46,7 +47,17 @@ export function RoomPage() {
   const playerRef = useRef<SyncPlayerHandle>(null);
   const stageRef = useRef<HTMLDivElement>(null);
 
-  const [tab, setTab] = useState<Tab>('queue');
+  const [tab, selectTab] = useState<Tab>('queue');
+  // Portrait screens show two panels at once: what to watch on the left, who is
+  // watching on the right. Each side remembers its own tab.
+  const split = useLayoutMode() === 'portrait';
+  const [leftTab, setLeftTab] = useState<Tab>('queue');
+  const [rightTab, setRightTab] = useState<Tab>('chat');
+  const setTab = (next: Tab) => {
+    selectTab(next);
+    if (next === 'queue' || next === 'playlists') setLeftTab(next);
+    else setRightTab(next);
+  };
   /**
    * Browsers only allow sound after the viewer has interacted with the page.
    * Anyone who got here by clicking - the room list, an "Add" button - already
@@ -158,12 +169,13 @@ export function RoomPage() {
   }, [fullscreen]);
 
   /* Unread chat badge while another tab is open. */
+  const chatVisible = !sideCollapsed && (split ? rightTab : tab) === 'chat';
   useEffect(() => {
-    if (tab === 'chat') setUnread(0);
-  }, [tab, messages.length]);
+    if (chatVisible) setUnread(0);
+  }, [chatVisible, messages.length]);
 
   useEffect(() => {
-    if (tab !== 'chat' && messages.length > 0) {
+    if (!chatVisible && messages.length > 0) {
       const last = messages[messages.length - 1];
       if (last.kind === 'chat' && last.userId !== user?.id) setUnread((n) => n + 1);
     }
@@ -338,10 +350,87 @@ export function RoomPage() {
   const progress = duration > 0 ? Math.min(100, (displayPosition / duration) * 100) : 0;
   const loaded = duration > 0 ? Math.min(100, (loadedTime / duration) * 100) : 0;
 
+  const tabLabel = (t: Tab) => {
+    switch (t) {
+      case 'queue':
+        return (
+          <>
+            <Icon name="list" size={14} /> Queue <span className="count">{queue.length}</span>
+          </>
+        );
+      case 'playlists':
+        return (
+          <>
+            <Icon name="list" size={14} /> Lists
+          </>
+        );
+      case 'chat':
+        return (
+          <>
+            <Icon name="chat" size={14} /> Chat
+            {unread > 0 && <span className="count">{unread}</span>}
+          </>
+        );
+      case 'people':
+        return (
+          <>
+            <Icon name="users" size={14} /> People{' '}
+            <span className="count">{members.filter((m) => m.online).length}</span>
+          </>
+        );
+    }
+  };
+
+  const renderSide = (side: 'left' | 'right' | 'all', tabs: Tab[], active: Tab) => (
+    <aside className="side" key={side} data-side={side}>
+      <div className="tabs" role="tablist">
+        {tabs.map((t) => (
+          <button key={t} className="tab" role="tab" aria-selected={active === t} onClick={() => setTab(t)}>
+            {tabLabel(t)}
+          </button>
+        ))}
+      </div>
+
+      {active === 'queue' && (
+        <QueuePanel
+          roomId={room.id}
+          queue={queue}
+          currentItemId={playback.currentItemId}
+          canQueue={canQueue}
+          canControl={canControl}
+          repeatMode={playback.repeatMode}
+          actions={actions}
+          onAddClick={() => setAdding(true)}
+          playingPlaylist={playback.playlistId ? playback.playlistName ?? 'a playlist' : null}
+          onShowPlaylist={() => setTab('playlists')}
+        />
+      )}
+      {active === 'playlists' && (
+        <PlaylistsPanel
+          roomId={room.id}
+          queue={queue}
+          canControl={canControl}
+          activePlaylistId={playback.playlistId ?? null}
+          currentItemId={playback.currentItemId}
+          isPlaying={playback.isPlaying}
+          currentPosition={Math.floor(displayPosition)}
+          version={playlistsVersion}
+          onStarting={() => setArmed(true)}
+          onResume={() => actions.play()}
+        />
+      )}
+      {active === 'chat' && (
+        <ChatPanel messages={messages} typingUsers={typingUsers} myUserId={user!.id} actions={actions} />
+      )}
+      {active === 'people' && (
+        <PeoplePanel room={room} members={members} myUserId={user!.id} onChanged={() => undefined} />
+      )}
+    </aside>
+  );
+
   return (
     <div
-      className="room-layout"
-      style={sideCollapsed ? { gridTemplateColumns: '1fr' } : undefined}
+      className={`room-layout${sideCollapsed ? ' side-collapsed' : ''}`}
     >
       <div className="stage-col">
         <div
@@ -752,66 +841,15 @@ export function RoomPage() {
         </div>
       </div>
 
-      {!sideCollapsed && (
-        <aside className="side">
-          <div className="tabs" role="tablist">
-            <button className="tab" role="tab" aria-selected={tab === 'queue'} onClick={() => setTab('queue')}>
-              <Icon name="list" size={14} /> Queue <span className="count">{queue.length}</span>
-            </button>
-            <button className="tab" role="tab" aria-selected={tab === 'playlists'} onClick={() => setTab('playlists')}>
-              <Icon name="list" size={14} /> Lists
-            </button>
-            <button className="tab" role="tab" aria-selected={tab === 'chat'} onClick={() => setTab('chat')}>
-              <Icon name="chat" size={14} /> Chat
-              {unread > 0 && <span className="count">{unread}</span>}
-            </button>
-            <button className="tab" role="tab" aria-selected={tab === 'people'} onClick={() => setTab('people')}>
-              <Icon name="users" size={14} /> People{' '}
-              <span className="count">{members.filter((m) => m.online).length}</span>
-            </button>
-          </div>
-
-          {tab === 'queue' && (
-            <QueuePanel
-              roomId={room.id}
-              queue={queue}
-              currentItemId={playback.currentItemId}
-              canQueue={canQueue}
-              canControl={canControl}
-              repeatMode={playback.repeatMode}
-              actions={actions}
-              onAddClick={() => setAdding(true)}
-              playingPlaylist={playback.playlistId ? playback.playlistName ?? 'a playlist' : null}
-              onShowPlaylist={() => setTab('playlists')}
-            />
-          )}
-          {tab === 'playlists' && (
-            <PlaylistsPanel
-              roomId={room.id}
-              queue={queue}
-              canControl={canControl}
-              activePlaylistId={playback.playlistId ?? null}
-              currentItemId={playback.currentItemId}
-              isPlaying={playback.isPlaying}
-              currentPosition={Math.floor(displayPosition)}
-              version={playlistsVersion}
-              onStarting={() => setArmed(true)}
-              onResume={() => actions.play()}
-            />
-          )}
-          {tab === 'chat' && (
-            <ChatPanel messages={messages} typingUsers={typingUsers} myUserId={user!.id} actions={actions} />
-          )}
-          {tab === 'people' && (
-            <PeoplePanel
-              room={room}
-              members={members}
-              myUserId={user!.id}
-              onChanged={() => undefined}
-            />
-          )}
-        </aside>
-      )}
+      {!sideCollapsed &&
+        (split ? (
+          <>
+            {renderSide('left', ['queue', 'playlists'], leftTab)}
+            {renderSide('right', ['chat', 'people'], rightTab)}
+          </>
+        ) : (
+          renderSide('all', ['queue', 'playlists', 'chat', 'people'], tab)
+        ))}
 
       {debugOpen && (
         <DebugPanel

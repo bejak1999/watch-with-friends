@@ -262,7 +262,7 @@ export function SettingsPage() {
       {/* ---- shortcuts ---- */}
       <section className="panel">
         <h2>Keyboard shortcuts</h2>
-        <div className="stat-grid">
+        <dl className="shortcut-list">
           {[
             ['Space / K', 'Play or pause'],
             ['← / →', 'Skip 5 seconds'],
@@ -270,14 +270,16 @@ export function SettingsPage() {
             ['N', 'Next in queue'],
             ['M', 'Mute'],
             ['F', 'Fullscreen'],
-            ['T', 'Theater mode'],
+            ['C', 'Subtitles'],
+            ['B', 'Show or hide queue and chat'],
+            ['D', 'Diagnostics'],
           ].map(([key, what]) => (
-            <div className="row between" key={key} style={{ gap: 8 }}>
-              <span className="code-chip" style={{ fontSize: '0.74rem' }}>{key}</span>
-              <span className="tiny muted">{what}</span>
+            <div key={key}>
+              <dt><span className="code-chip">{key}</span></dt>
+              <dd>{what}</dd>
             </div>
           ))}
-        </div>
+        </dl>
       </section>
     </div>
   );

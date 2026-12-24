@@ -6,7 +6,9 @@ import { App } from './App';
 import './styles/global.css';
 import { installOverflowTitles } from './lib/overflowTitles';
 import { installPageDiagnostics } from './lib/diag';
+import { installLayoutMode } from './lib/layoutMode';
 
+installLayoutMode();
 installOverflowTitles();
 installPageDiagnostics();
 

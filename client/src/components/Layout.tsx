@@ -38,7 +38,7 @@ export function Layout() {
 
   const nav = (
     <nav className="sidebar" data-open={navOpen}>
-      <div style={{ padding: '2px 8px 14px' }}>
+      <div className="sidebar-brand">
         <Brand name={siteName} />
       </div>
 
@@ -70,13 +70,13 @@ export function Layout() {
             </span>
           </NavLink>
         )}
-        <div className="row" style={{ gap: 8, padding: '4px 6px' }}>
+        <div className="row sidebar-user">
           <Avatar name={user.displayName} color={user.avatarColor} url={user.avatarUrl} />
           <div className="grow" style={{ minWidth: 0 }}>
             <div className="truncate" style={{ fontWeight: 600, fontSize: '0.87rem' }}>
               {user.displayName}
             </div>
-            <div className="tiny faint truncate">@{user.username}</div>
+            <div className="tiny faint truncate sidebar-handle">@{user.username}</div>
           </div>
           <button
             className="btn ghost icon sm"

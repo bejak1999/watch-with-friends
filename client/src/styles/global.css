@@ -28,9 +28,11 @@
   --ease: cubic-bezier(0.32, 0.72, 0, 1);
 }
 
-/* dark (default) */
+/* dark (default) - and always for what is written over the video, which stays
+   black in every theme: light-theme text was all but invisible there. */
 :root,
-[data-theme='dark'] {
+[data-theme='dark'],
+.stage-overlay {
   --bg: #0c0d12;
   --bg-elevated: #14161f;
   --surface: #171a24;
@@ -707,6 +709,7 @@ img.avatar { object-fit: cover; }
   inset: 0;
   display: grid;
   place-items: center;
+  color: var(--text);
   background: rgba(4, 5, 8, 0.74);
   backdrop-filter: blur(7px);
   z-index: 5;
@@ -908,6 +911,23 @@ img.avatar { object-fit: cover; }
 .q-meta { font-size: 0.72rem; color: var(--text-faint); }
 .q-actions { display: flex; align-items: flex-start; gap: 2px; opacity: 0; transition: opacity 0.13s var(--ease); }
 .queue-item:hover .q-actions, .queue-item:focus-within .q-actions { opacity: 1; }
+/* With a mouse the buttons float over the row's corner. In the flow they kept
+   their width while invisible, and every title wrapped early because of it. */
+@media (hover: hover) {
+  .q-actions {
+    position: absolute;
+    right: 8px;
+    bottom: 6px;
+    border-radius: var(--radius-sm);
+    background: var(--surface-3);
+    pointer-events: none;
+  }
+  .queue-item:hover .q-actions, .queue-item:focus-within .q-actions { pointer-events: auto; }
+}
+/* No hover on a touch screen: invisible buttons there were still tappable. */
+@media (hover: none) {
+  .q-actions { opacity: 0.75; }
+}
 
 /* Chat */
 .chat-list { display: flex; flex-direction: column; gap: 2px; padding: 10px; }
@@ -1213,18 +1233,18 @@ img.avatar { object-fit: cover; }
 
 /* Phone-sized control bar: wrap to a second line rather than clipping. */
 @media (max-width: 760px) {
-  .hide-sm { display: none !important; }
-  .control-row .transport { flex: 1 1 auto; }
+  html:not([data-layout='portrait']) .hide-sm { display: none !important; }
+  html:not([data-layout='portrait']) .control-row .transport { flex: 1 1 auto; }
   /* This group must wrap internally too, or the last button (fullscreen) is
      pushed past the screen edge as soon as another control appears. */
-  .control-row .secondary-controls {
+  html:not([data-layout='portrait']) .control-row .secondary-controls {
     flex: 1 1 100%;
     justify-content: flex-end;
     flex-wrap: wrap;
     row-gap: 8px;
   }
   /* The slider shares the row, so it shrinks instead of disappearing. */
-  .volume { width: auto; flex: 1 1 50px; min-width: 44px; max-width: 110px; }
+  html:not([data-layout='portrait']) .volume { width: auto; flex: 1 1 50px; min-width: 44px; max-width: 110px; }
   .controls { padding: 8px 10px; }
 }
 
@@ -1786,3 +1806,141 @@ img.avatar { object-fit: cover; }
 }
 .debug-events [data-level='warn'] { color: var(--warning); }
 .debug-events [data-level='error'] { color: var(--danger); }
+
+/* Sidebar pieces, laid out differently when the menu is a top bar */
+.sidebar-brand { padding: 2px 8px 14px; }
+.sidebar-user { gap: 8px; padding: 4px 6px; }
+
+/* Hiding the queue and chat gives their column to the video. */
+.room-layout.side-collapsed { grid-template-columns: 1fr; }
+
+/* Wherever a list has width to spare, the pictures use it. */
+.side { container: side / inline-size; }
+@container side (min-width: 460px) {
+  .queue-item .q-thumb,
+  .pl-head .pl-cover,
+  .pl-video .pl-video-thumb { width: 112px; }
+  .q-title { font-size: 0.9rem; }
+  .pl-video-title { font-size: 0.86rem; }
+}
+
+.shortcut-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 8px 24px;
+  margin: 0;
+}
+.shortcut-list > div { display: flex; align-items: center; gap: 12px; }
+.shortcut-list dt { flex: 0 0 122px; }
+.shortcut-list dd { margin: 0; font-size: 0.84rem; color: var(--text-dim); }
+.shortcut-list .code-chip { font-size: 0.74rem; white-space: nowrap; }
+
+/* ---------------------------------------------------------------- */
+/* Portrait screens (see lib/layoutMode.ts)                          */
+/*                                                                   */
+/* Width is scarce, height is plentiful: the menu becomes a top bar,  */
+/* the video gets the full width, and the panels share what is left   */
+/* below it. These rules also undo the phone layout, whose width      */
+/* breakpoint a scaled portrait monitor falls under.                  */
+/* ---------------------------------------------------------------- */
+
+[data-layout='portrait'] .app-shell {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+}
+[data-layout='portrait'] .app-shell .sidebar {
+  position: static;
+  width: auto;
+  transform: none;
+  transition: none;
+  box-shadow: none;
+  flex-direction: row;
+  align-items: center;
+  gap: 4px;
+  padding: 7px 14px;
+  border-right: 0;
+  border-bottom: 1px solid var(--border);
+  overflow: hidden;
+}
+[data-layout='portrait'] .sidebar-brand { padding: 0 14px 0 0; min-width: 0; }
+[data-layout='portrait'] .sidebar-brand .brand > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-layout='portrait'] .nav-link { flex: none; height: 36px; }
+[data-layout='portrait'] .sidebar-footer {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-left: auto;
+  margin-top: 0;
+  padding: 0;
+  border-top: 0;
+  flex: none;
+}
+[data-layout='portrait'] .sidebar-user { padding: 0; order: 2; }
+[data-layout='portrait'] .sidebar-user .grow { max-width: 130px; }
+[data-layout='portrait'] .sidebar-handle { display: none; }
+[data-layout='portrait'] .version-line { padding: 0; }
+[data-layout='portrait'] .update-link { margin: 0; }
+/* The update notice needs the room more than the version number does. */
+[data-layout='portrait'] .sidebar-footer:has(.update-link) .version-line { display: none; }
+[data-layout='portrait'] .mobile-bar,
+[data-layout='portrait'] .nav-scrim,
+[data-layout='portrait'] .nav-collapse-toggle { display: none; }
+[data-layout='portrait'] .main { height: auto; min-height: 0; }
+[data-layout='portrait'] .page { padding: 26px 26px 60px; }
+
+[data-layout='portrait'] .room-layout {
+  flex: 1 1 0;
+  height: auto;
+  min-height: 0;
+  padding: 12px;
+  gap: 12px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+}
+[data-layout='portrait'] .stage-col { grid-column: 1 / -1; gap: 10px; }
+/* Full width, unless the window is so short that the panels would vanish. */
+[data-layout='portrait'] .stage:not(.fullscreen):not(:fullscreen) {
+  width: min(100%, calc((100vh - 560px) * 16 / 9));
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+}
+[data-layout='portrait'] .controls {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+}
+[data-layout='portrait'] .room-header { padding: 0 2px; }
+[data-layout='portrait'] .side {
+  min-height: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+}
+/* Nothing below it any more: centre the video instead of leaving a void. */
+[data-layout='portrait'] .room-layout.side-collapsed {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+[data-layout='portrait'] .side-collapsed .stage-col { justify-content: center; }
+
+[data-layout='portrait'] .stat-grid { grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); }
+[data-layout='portrait'] .theme-options { grid-template-columns: repeat(3, 1fr); }
+/* An unfolded playlist shows most of a season instead of four episodes. */
+[data-layout='portrait'] .pl-video-list { max-height: 36vh; }
+/* Dialogs may use the height: longer lists, less scrolling. */
+[data-layout='portrait'] .modal { max-height: min(80vh, 1100px); }
+[data-layout='portrait'] .modal .result-list { max-height: 620px; }
+
+/* A portrait monitor at 125-150% scaling: every link still has to fit. */
+@media (max-width: 960px) {
+  [data-layout='portrait'] .nav-link { padding: 0 10px; font-size: 0.86rem; }
+  [data-layout='portrait'] .nav-link svg,
+  [data-layout='portrait'] .version-line { display: none; }
+}
+@media (max-width: 800px) {
+  [data-layout='portrait'] .sidebar-brand .brand > span:last-child,
+  [data-layout='portrait'] .update-link .tiny { display: none; }
+  [data-layout='portrait'] .sidebar-brand { padding-right: 6px; }
+}
