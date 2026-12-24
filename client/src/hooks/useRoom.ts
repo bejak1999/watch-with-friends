@@ -31,6 +31,7 @@ export interface RoomActions {
   sendChat(body: string): void;
   setTyping(typing: boolean): void;
   reportEnded(itemId: string): void;
+  reportStarted(itemId: string, position: number): void;
   reportBuffering(buffering: boolean): void;
   reportDuration(itemId: string, seconds: number): void;
   reportPosition(position: number): void;
@@ -230,6 +231,7 @@ export function useRoom(roomId: string | undefined) {
       sendChat: (body) => emit('chat:send', { body }),
       setTyping: (typing) => emit('chat:typing', { typing }),
       reportEnded: (itemId) => emit('player:ended', { itemId }),
+      reportStarted: (itemId, position) => emit('player:started', { itemId, position }),
       reportBuffering: (buffering) => emit('player:buffering', { buffering }),
       reportDuration: (itemId, seconds) => emit('media:duration', { itemId, duration: seconds }),
       reportPosition: (position) => emit('sync:report', { position }),

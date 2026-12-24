@@ -361,6 +361,7 @@ export function RoomPage() {
             volume={volume}
             muted={muted}
             onEnded={onEnded}
+            onStarted={actions.reportStarted}
             onBuffering={onBuffering}
             onDuration={onDuration}
             onError={onPlayerError}

@@ -48,6 +48,8 @@ interface Props {
   volume: number;
   muted: boolean;
   onEnded: (itemId: string) => void;
+  /** This player really runs now, at this position. */
+  onStarted: (itemId: string, position: number) => void;
   onBuffering: (buffering: boolean) => void;
   onDuration: (itemId: string, seconds: number) => void;
   onError: (message: string) => void;
@@ -88,6 +90,14 @@ const COARSE_SEEK_DRIFT = 1.2;
 const NUDGE_DRIFT = 0.35;
 /** A playhead move this large in one 400ms tick was not caused by playback. */
 const EXTERNAL_JUMP = 1.5;
+/** A stall in the middle of a video holds the room after this long. */
+const STALL_GRACE_MS = 900;
+/**
+ * A video that is only just loading gets longer. Nearly every start takes a
+ * second or two; pausing everybody for it made each episode change stutter.
+ * Whoever is slower catches up with the clock instead.
+ */
+const START_GRACE_MS = 5000;
 /** Cap propagated jumps so a misbehaving player cannot spam the room. */
 const JUMP_BUDGET = 12;
 
@@ -100,6 +110,7 @@ export const SyncPlayer = forwardRef<SyncPlayerHandle, Props>(function SyncPlaye
     volume,
     muted,
     onEnded,
+    onStarted,
     onBuffering,
     onDuration,
     onError,
@@ -158,6 +169,12 @@ export const SyncPlayer = forwardRef<SyncPlayerHandle, Props>(function SyncPlaye
   const stalledSince = useRef(0);
   const jumpBudget = useRef(JUMP_BUDGET);
   const warnedNoControl = useRef(false);
+  /** Has this player shown a moving picture for the current video yet? */
+  const started = useRef(false);
+  /** When it was first asked to play, to judge a slow start. */
+  const startAskedAt = useRef(0);
+  /** Our own wait is over but others still load: pause at this time if nothing changed. */
+  const pauseAt = useRef(0);
   /** When this viewer started holding the room up, for the log line when it ends. */
   const holdingSince = useRef(0);
 
@@ -193,6 +210,11 @@ export const SyncPlayer = forwardRef<SyncPlayerHandle, Props>(function SyncPlaye
     driftRef.current = 0;
     lastSample.current = null;
     stalledSince.current = 0;
+    // Left over from the previous video this made a new one count as stalled at once.
+    bufferingSince.current = 0;
+    started.current = false;
+    startAskedAt.current = 0;
+    pauseAt.current = 0;
     jumpBudget.current = JUMP_BUDGET;
     reportedBuffering.current = false;
     onBuffering(false);
@@ -221,9 +243,12 @@ export const SyncPlayer = forwardRef<SyncPlayerHandle, Props>(function SyncPlaye
         adapter.setCaptions?.(live.current.captionsOn);
         adapter.setRate(pb.rate || 1);
         appliedRate.current = pb.rate || 1;
-        const target = expectedPosition(pb, off);
+        // Nobody plays it yet: begin where the video was meant to begin, not
+        // where a clock that ran while we were loading has got to.
+        const target = pb.starting ? pb.position : expectedPosition(pb, off);
         if (!adapter.isLive && target > 0.5) adapter.seek(target);
-        if (pb.isPlaying && isArmed) adapter.play();
+        // Also while the room waits: loading now means no second wait later.
+        if ((pb.isPlaying || pb.waiting) && isArmed) adapter.play();
       },
       onEnded: () => onEnded(item.id),
       onBuffering: (b) => {
@@ -231,10 +256,7 @@ export const SyncPlayer = forwardRef<SyncPlayerHandle, Props>(function SyncPlaye
           if (bufferingSince.current === 0) bufferingSince.current = Date.now();
         } else {
           bufferingSince.current = 0;
-          if (reportedBuffering.current) {
-            reportedBuffering.current = false;
-            onBuffering(false);
-          }
+          if (reportedBuffering.current) reportStuck(false, 'buffered');
         }
       },
       onDuration: (seconds) => {
@@ -303,14 +325,31 @@ export const SyncPlayer = forwardRef<SyncPlayerHandle, Props>(function SyncPlaye
     }
     if (playback.isPlaying) {
       const target = expectedPosition(playback, serverOffset);
-      if (!adapter.isLive && Math.abs(adapter.getTime() - target) > HARD_SEEK_DRIFT) {
+      pauseAt.current = 0;
+      // Not before it runs: a seek while loading makes it load all over again.
+      if (started.current && !adapter.isLive && Math.abs(adapter.getTime() - target) > HARD_SEEK_DRIFT) {
         adapter.seek(target);
         lastSeekAt.current = Date.now();
       lastSample.current = null;
       }
       adapter.play();
+    } else if (playback.waiting && (!started.current || reportedBuffering.current)) {
+      /**
+       * The room is waiting for players to load - possibly ours. Pausing one in
+       * the middle of loading is the one thing not to do: YouTube then drops
+       * the load and goes back to "unstarted", and the room waited 25 seconds
+       * for something that could no longer happen (or until somebody pressed
+       * play). Keep loading; the loop below pauses it once it runs.
+       */
+      adapter.play();
     } else {
       adapter.pause();
+      // Paused before it ever loaded: nothing is loading any more either.
+      if (!started.current) {
+        bufferingSince.current = 0;
+        startAskedAt.current = 0;
+        if (reportedBuffering.current) reportStuck(false, 'paused');
+      }
       if (!adapter.isLive && Math.abs(adapter.getTime() - playback.position) > 0.6) {
         adapter.seek(playback.position);
         lastSeekAt.current = Date.now();
@@ -318,7 +357,7 @@ export const SyncPlayer = forwardRef<SyncPlayerHandle, Props>(function SyncPlaye
       }
     }
     // stateAt changes on every server update, which is exactly when we resync.
-  }, [playback.isPlaying, playback.position, playback.stateAt, armed, ready, serverOffset]);
+  }, [playback.isPlaying, playback.waiting, playback.position, playback.stateAt, armed, ready, serverOffset]);
 
   /* ---- rate ---- */
   useEffect(() => {
@@ -414,8 +453,46 @@ export const SyncPlayer = forwardRef<SyncPlayerHandle, Props>(function SyncPlaye
         return;
       }
 
+      // First moving picture of this video? Tell the room, it may set the clock.
+      const before = lastSample.current;
+      const moved = before ? localTime - before.time : 0;
+      const wanted = pb.isPlaying || Boolean(pb.waiting);
+      if (!started.current && !adapter.isLive) {
+        if (wanted && startAskedAt.current === 0) startAskedAt.current = Date.now();
+        if (moved > 0.05 && moved < EXTERNAL_JUMP) {
+          started.current = true;
+          diag('video-started', { afterMs: startAskedAt.current ? Date.now() - startAskedAt.current : 0 });
+          if (live.current.item) onStarted(live.current.item.id, localTime);
+          // Give the clock that sets a moment to come back before judging drift.
+          lastSeekAt.current = Date.now();
+          stalledSince.current = 0;
+          if (reportedBuffering.current) reportStuck(false, 'started');
+        } else {
+          lastSample.current = { time: localTime, at: Date.now() };
+          const loadingFor = startAskedAt.current ? Date.now() - startAskedAt.current : 0;
+          if (pb.isPlaying && loadingFor > START_GRACE_MS) reportStuck(true, 'slow start');
+          return;
+        }
+      }
+
+      // Loaded while the room still waits for somebody else: wait with them.
+      if (pb.waiting && !pb.isPlaying && !reportedBuffering.current && moved > 0.05) {
+        if (pauseAt.current === 0) pauseAt.current = Date.now() + 700;
+        else if (Date.now() > pauseAt.current) {
+          pauseAt.current = 0;
+          adapter.pause();
+          if (!adapter.isLive) adapter.seek(pb.position);
+          lastSample.current = null;
+          return;
+        }
+      }
+
       // A stall that outlasts the grace period tells the room to wait for us.
-      if (bufferingSince.current > 0 && !reportedBuffering.current && Date.now() - bufferingSince.current > 900) {
+      if (
+        bufferingSince.current > 0 &&
+        !reportedBuffering.current &&
+        Date.now() - bufferingSince.current > STALL_GRACE_MS
+      ) {
         reportStuck(true, 'buffering');
       }
 
@@ -483,7 +560,8 @@ export const SyncPlayer = forwardRef<SyncPlayerHandle, Props>(function SyncPlaye
       // A paused room has nothing to wait for, so any stall measurement is void.
       if (!pb.isPlaying) stalledSince.current = 0;
 
-      const stillStuck = bufferingSince.current !== 0 || (pb.isPlaying && stalledSince.current !== 0);
+      const stillStuck =
+        bufferingSince.current !== 0 || (pb.isPlaying ? stalledSince.current !== 0 : Boolean(pb.waiting) && moved < 0.05);
       if (reportedBuffering.current && !stillStuck) reportStuck(false, 'playing again');
 
       if (!pb.isPlaying) return;
@@ -511,7 +589,7 @@ export const SyncPlayer = forwardRef<SyncPlayerHandle, Props>(function SyncPlaye
       }
     }, 400);
     return () => window.clearInterval(timer);
-  }, [onBuffering, onReport, onExternalSeek, onNotice]);
+  }, [onBuffering, onReport, onStarted, onExternalSeek, onNotice]);
 
   useImperativeHandle(
     ref,

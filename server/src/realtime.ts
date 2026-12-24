@@ -121,6 +121,20 @@ const emptyRoomTimers = new Map<string, NodeJS.Timeout>();
  */
 const queueEnded = new Map<string, boolean>();
 /**
+ * roomId -> a video was just selected and nobody's player has started it yet.
+ * Players need a moment to load, and the clock used to run meanwhile: everyone
+ * jumped into the episode a second or two late. The first player that really
+ * runs sets the clock instead (player:started).
+ */
+const startingSince = new Map<string, number>();
+/** After this the clock stands as it is; a late start is then a late joiner. */
+const START_WINDOW_MS = 15_000;
+
+function isStarting(roomId: string): boolean {
+  const since = startingSince.get(roomId);
+  return since !== undefined && Date.now() - since < START_WINDOW_MS;
+}
+/**
  * `${roomId}:${userId}` -> a "left" line not posted yet. A background tab gets
  * frozen and thawed by the browser every minute or so, and each thaw is a
  * disconnect plus a rejoin: the chat filled with "joined" / "left" pairs for
@@ -184,6 +198,7 @@ export function forgetRoom(roomId: string): void {
   waitingSince.delete(roomId);
   lastAdvance.delete(roomId);
   queueEnded.delete(roomId);
+  startingSince.delete(roomId);
 }
 
 /* ------------------------------------------------------------------ */
@@ -282,7 +297,12 @@ export function roomSnapshot(roomId: string, user: PublicUser) {
 function playbackPayload(roomId: string) {
   const room = roomById(roomId);
   if (!room) return null;
-  return { ...playbackState(room), serverNow: Date.now() };
+  return {
+    ...playbackState(room),
+    serverNow: Date.now(),
+    starting: isStarting(roomId),
+    waiting: autoPaused.get(roomId) === true,
+  };
 }
 
 function membersPayload(roomId: string) {
@@ -438,6 +458,8 @@ function selectItem(roomId: string, itemId: string | null, autoplay: boolean, pl
   if (media) logPlay(roomId, media.title, media.source, media.addedBy);
   if (!playlistId) markPlayed(itemId);
   lastAdvance.set(roomId, Date.now());
+  if (itemId && autoplay) startingSince.set(roomId, Date.now());
+  else startingSince.delete(roomId);
   endWait(roomId);
   emitPlayback(roomId);
   broadcastQueue(roomId);
@@ -895,6 +917,8 @@ export function initRealtime(httpServer: HttpServer): Server {
       const room = currentRoom()!;
       const pos = Math.max(0, Number(payload?.position) || 0);
       const playing = payload?.play ?? room.is_playing === 1;
+      // Somebody chose this spot; a player starting up must not move it.
+      startingSince.delete(room.id);
       writePlayback(room.id, { position: pos, isPlaying: playing });
       // Seeking into playback overrides a wait exactly like pressing play. A
       // seek that leaves the room paused lets the wait carry on.
@@ -935,6 +959,20 @@ export function initRealtime(httpServer: HttpServer): Server {
       const mode = ['off', 'one', 'all'].includes(String(payload?.mode)) ? String(payload!.mode) : 'off';
       writePlayback(room.id, { repeatMode: mode });
       emitPlayback(room.id);
+    });
+
+    /** A player got going on a freshly selected video: the first one sets the clock. */
+    socket.on('player:started', (payload: { itemId?: string; position?: number }) => {
+      const room = currentRoom();
+      const position = Number(payload?.position);
+      if (!room || !isStarting(room.id) || payload?.itemId !== room.current_item_id) return;
+      startingSince.delete(room.id);
+      const late = projectedPosition(room) - position;
+      // Only ever back by the time it took to load, never to some other place.
+      if (!Number.isFinite(late) || late <= 0.3 || late > START_WINDOW_MS / 1000) return;
+      writePlayback(room.id, { position });
+      emitPlayback(room.id);
+      log.info('clock set to the first player', { room: room.id, loadedInMs: Math.round(late * 1000) });
     });
 
     /** Any viewer may report the end of a track; duplicates are ignored. */

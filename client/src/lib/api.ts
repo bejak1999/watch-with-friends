@@ -124,6 +124,10 @@ export interface PlaybackState {
   /** Saved playlist the room plays from; null means the queue. */
   playlistId?: string | null;
   playlistName?: string | null;
+  /** Just selected; the first player that runs will set the clock. */
+  starting?: boolean;
+  /** Paused only because the room is waiting for somebody to load. */
+  waiting?: boolean;
   isPlaying: boolean;
   position: number;
   rate: number;
