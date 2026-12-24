@@ -185,7 +185,8 @@ export interface Member {
   banned: boolean;
   online: boolean;
   buffering: boolean;
-  position: number | null;
+  /** Seconds away from the room clock; null while in line (or unknown). */
+  drift: number | null;
 }
 
 export interface ChatMessage {

@@ -8,11 +8,10 @@ interface Props {
   room: RoomSnapshot;
   members: Member[];
   myUserId: string;
-  roomPosition: number;
   onChanged: () => void;
 }
 
-export function PeoplePanel({ room, members, myUserId, roomPosition, onChanged }: Props) {
+export function PeoplePanel({ room, members, myUserId, onChanged }: Props) {
   const { toast } = useApp();
   const [busy, setBusy] = useState<string | null>(null);
   const inviteUrl = `${window.location.origin}/join/${room.inviteToken}`;
@@ -35,8 +34,7 @@ export function PeoplePanel({ room, members, myUserId, roomPosition, onChanged }
   };
 
   const renderPerson = (m: Member) => {
-    const drift = m.online && m.position != null ? m.position - roomPosition : null;
-    const offBy = drift != null && Math.abs(drift) > 2 ? drift : null;
+    const offBy = m.online ? m.drift : null;
 
     return (
       <div className={`person${m.online ? '' : ' offline'}`} key={m.userId}>

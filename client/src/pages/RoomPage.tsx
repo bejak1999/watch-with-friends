@@ -807,7 +807,6 @@ export function RoomPage() {
               room={room}
               members={members}
               myUserId={user!.id}
-              roomPosition={expectedPosition(playback, serverOffset)}
               onChanged={() => undefined}
             />
           )}

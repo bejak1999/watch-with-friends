@@ -94,6 +94,12 @@ interface SocketState {
   buffering: boolean;
   reportedPosition: number;
   reportedAt: number;
+  /** Seconds away from the room clock at the moment of the last report. */
+  drift: number;
+  /** Since when that has been more than a hiccup; 0 while in line. */
+  offSince: number;
+  /** What the people list was last told, so a change goes out at once. */
+  shownOff: boolean;
   chatBucket: Bucket;
   queueBucket: Bucket;
   diagBucket: Bucket;
@@ -305,15 +311,26 @@ function playbackPayload(roomId: string) {
   };
 }
 
+/** Off by more than this, for longer than that, is worth showing. A seek is not. */
+const OFF_BY_S = 2;
+const OFF_FOR_MS = 3000;
+/** No report for this long and we simply do not know where they are. */
+const REPORT_STALE_MS = 15_000;
+
+function isOff(st: SocketState): boolean {
+  const now = Date.now();
+  return st.offSince > 0 && now - st.offSince >= OFF_FOR_MS && now - st.reportedAt < REPORT_STALE_MS;
+}
+
 function membersPayload(roomId: string) {
   const online = onlineUserIds(roomId);
   const buffering = new Set<string>();
-  const positions = new Map<string, number>();
+  const drifts = new Map<string, number>();
   for (const s of socketsIn(roomId)) {
     const st = socketState.get(s);
     if (!st) continue;
     if (st.buffering) buffering.add(st.user.id);
-    positions.set(st.user.id, st.reportedPosition);
+    if (isOff(st)) drifts.set(st.user.id, st.drift);
   }
   return memberList(roomId).map((m) => ({
     userId: m.user_id,
@@ -325,7 +342,9 @@ function membersPayload(roomId: string) {
     banned: m.banned === 1,
     online: online.has(m.user_id),
     buffering: buffering.has(m.user_id),
-    position: positions.get(m.user_id) ?? null,
+    // The difference, not the position: this list goes out every 10s, and a
+    // position that old compared with a running clock looked "off" for everyone.
+    drift: drifts.get(m.user_id) ?? null,
   }));
 }
 
@@ -769,6 +788,9 @@ export function initRealtime(httpServer: HttpServer): Server {
       buffering: false,
       reportedPosition: 0,
       reportedAt: 0,
+      drift: 0,
+      offSince: 0,
+      shownOff: false,
       chatBucket: new Bucket(8, 5000),
       queueBucket: new Bucket(12, 10000),
       diagBucket: new Bucket(120, 60000),
@@ -1181,6 +1203,16 @@ export function initRealtime(httpServer: HttpServer): Server {
       if (!room) return;
       state.reportedPosition = Number(payload?.position) || 0;
       state.reportedAt = Date.now();
+
+      const live = currentMedia(room)?.source === 'twitch_live';
+      state.drift = live ? 0 : state.reportedPosition - projectedPosition(room);
+      if (Math.abs(state.drift) <= OFF_BY_S) state.offSince = 0;
+      else if (state.offSince === 0) state.offSince = Date.now();
+      const off = isOff(state);
+      if (off !== state.shownOff) {
+        state.shownOff = off;
+        emitMembers(room.id);
+      }
     });
 
     socket.on('disconnect', (reason: string) => {
