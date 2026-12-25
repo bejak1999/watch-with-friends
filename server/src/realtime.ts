@@ -24,6 +24,7 @@ import {
   removeQueueItem,
   roomById,
   shuffleQueue,
+  upNext,
   writePlayback,
 } from './services/rooms';
 import { z } from 'zod';
@@ -334,8 +335,10 @@ export function roomSnapshot(roomId: string, user: PublicUser) {
 function playbackPayload(roomId: string) {
   const room = roomById(roomId);
   if (!room) return null;
+  const next = upNext(room);
   return {
     ...playbackState(room),
+    next: next && { source: next.source, sourceId: next.sourceId },
     serverNow: Date.now(),
     starting: isStarting(roomId),
     waiting: autoPaused.get(roomId) === true,

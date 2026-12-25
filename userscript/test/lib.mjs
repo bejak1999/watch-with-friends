@@ -11,7 +11,8 @@
  *                                    skips|ads|patience        SponsorBlock, ads or a blocker on one side only
  *                                    nobody|alone              the last window closes
  *                                    people                    who watches along, who has an ad
- *                                    mixed|places|offers       playlists of YouTube, other sites, restreams and files
+ *                                    mixed|places|offers|jumps playlists of YouTube, other sites, restreams and files
+ *                                    hidden                    a room tab the browser has slowed down
  *   node userscript/test/youtube.mjs watch|gated               the real YouTube
  *   node userscript/test/sites.mjs   chrome|firefox URL…       does it find the player there?
  *   node userscript/test/trace.mjs   chrome|firefox PORT URL   and if not, who touched it?
@@ -169,8 +170,10 @@ async function buildShim(base, firefox, change) {
   for (const f of ['background.js', 'isolated.js', 'gm.js']) fs.copyFileSync(path.join(HERE, 'shim', f), path.join(dir, f));
   // Taken from the server, so what is tested is what viewers install.
   const script = change(await fetch(`${base}/userscript/wwf-sync.user.js`).then((r) => r.text()));
+  // Tampermonkey's own window.close() spares the last tab of a window, and the sync window has just the one.
+  const installed = script.replaceAll('window.close()', 'void 0');
   const names = 'GM_getValue, GM_setValue, GM_deleteValue, GM_listValues, GM_addValueChangeListener, GM_getTab, GM_saveTab, GM_registerMenuCommand, unsafeWindow';
-  fs.writeFileSync(path.join(dir, 'script.js'), `wwfShim(({ ${names} }) => {\n${script}\n});`);
+  fs.writeFileSync(path.join(dir, 'script.js'), `wwfShim(({ ${names} }) => {\n${installed}\n});`);
   const at = { matches: ['*://*/*'], run_at: 'document_start', all_frames: true };
   const manifest = firefox
     ? {
@@ -187,14 +190,14 @@ async function buildShim(base, firefox, change) {
   return dir;
 }
 
-export async function launch(which, base, { shim = true, script = (js) => js, headless = process.env.HEADFUL ? false : true } = {}) {
+export async function launch(which, base, { shim = true, script = (js) => js, headless = process.env.HEADFUL ? false : true, chromeArgs = [], ignoreDefaultArgs = [] } = {}) {
   const puppeteer = await loadPuppeteer();
   const firefox = which === 'firefox';
   const dir = shim ? await buildShim(base, firefox, script) : null;
   const browser = await puppeteer.launch(
     firefox
       ? { browser: 'firefox', executablePath: FIREFOX, headless, defaultViewport: null, args: ['--width=1300', '--height=820'], extraPrefsFirefox: { 'media.volume_scale': '0.0', 'intl.accept_languages': 'de,en', ...(process.env.WWF_AUTOPLAY ? { 'media.autoplay.default': 0 } : {}) } }
-      : { executablePath: CHROME, headless, defaultViewport: null, pipe: true, enableExtensions: dir ? [dir] : false, args: ['--mute-audio', '--window-size=1300,820', '--lang=de', ...(process.env.WWF_AUTOPLAY ? ['--autoplay-policy=no-user-gesture-required'] : [])] }
+      : { executablePath: CHROME, headless, ignoreDefaultArgs, defaultViewport: null, pipe: true, enableExtensions: dir ? [dir] : false, args: ['--mute-audio', '--window-size=1300,820', '--lang=de', ...chromeArgs, ...(process.env.WWF_AUTOPLAY ? ['--autoplay-policy=no-user-gesture-required'] : [])] }
   );
   if (firefox && dir) await browser.installExtension(dir);
   cleanups.unshift(() => browser.close().catch(() => undefined));

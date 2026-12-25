@@ -2,6 +2,7 @@ import { useEffect, useImperativeHandle, useMemo, useRef, useState, forwardRef }
 import { api, type Member, type PlaybackState, type QueueItem } from '../../lib/api';
 import { createAdapter, SyncWindowAdapter, type Adapter, type AdapterCallbacks, type AudioInfo, type PlayerIntent, type QualityOption } from './adapters';
 import { SyncWindowCard } from './SyncWindowCard';
+import { embedIsStuck, findPlace, keepSoundAllowed, learnPlace, placeOf, usePlaces } from './whereItPlays';
 import { Icon } from '../ui';
 import { diag } from '../../lib/diag';
 import { isHidden, setWindowHidden } from '../../lib/presence';
@@ -199,18 +200,48 @@ export const SyncPlayer = forwardRef<SyncPlayerHandle, Props>(function SyncPlaye
   const needsViewer = useRef(false);
 
   /**
-   * The sync window: always for a page that only works there, for a YouTube
-   * video once the viewer asked for it, and for every one after that while the
-   * window stays open - the next video belongs where the last one was.
+   * The sync window is for what cannot play in the room: a page that only works
+   * there, a YouTube video that neither the embed nor the server can show, or
+   * one the viewer wants to see there. For anything else it closes again.
    */
   const link = useSyncWindow();
-  const [windowFor, setWindowFor] = useState<string | null>(null);
-  const inWindow = Boolean(
-    item && windowUrl(item) && (item.source === 'external' || windowFor === item.id || link.window !== 'closed')
-  );
+  usePlaces();
+  const known = item && placeOf(item);
+  const windowOpen = link.window !== 'closed';
+  let place: 'room' | 'window' | 'checking' = 'room';
+  if (item && windowUrl(item)) {
+    if (item.source === 'external' || link.keptFor === item.id) place = 'window';
+    else if (windowOpen) place = known?.place ?? 'checking';
+  }
+  const inWindow = place === 'window';
+  const checking = place === 'checking';
+
+  useEffect(() => {
+    if (checking && item) void findPlace(item);
+  }, [checking, item?.id]);
+
+  // While the window is needed, look ahead: the change to the next video then takes no time.
+  const next = playback.next ?? null;
+  useEffect(() => {
+    if (windowOpen && inWindow && next) void findPlace(next);
+  }, [windowOpen, inWindow, next?.source, next?.sourceId]);
+
+  // The window is about to be offered.
+  const mayOpen = !windowOpen && link.script === 'ready' && Boolean(windowUrl(item));
+  useEffect(() => {
+    if (mayOpen && (inWindow || loadError || playerNeedsViewer)) keepSoundAllowed();
+  }, [mayOpen, inWindow, loadError, playerNeedsViewer]);
+
+  // Closed by the viewer, or gone with a reload of this page: it is still this video's place.
+  useEffect(() => {
+    if (item) syncWindow.keepFor(inWindow ? item.id : null);
+  }, [inWindow, item?.id]);
+
   const openWindow = () => {
     if (!item) return;
-    setWindowFor(item.id);
+    // A refusal is about this one video; an embed that just sits there would do so with the next one too.
+    if (needsViewer.current && askingFor.current !== item.id) embedIsStuck(true);
+    syncWindow.keepFor(item.id);
     onElsewhere(item.id);
     // Without the script the card explains what is missing instead.
     if (link.script === 'ready') syncWindow.open();
@@ -224,11 +255,12 @@ export const SyncPlayer = forwardRef<SyncPlayerHandle, Props>(function SyncPlaye
     onInWindow(inWindow);
   }, [inWindow, onInWindow]);
 
-  // A page in the window may first want a click or a sign-in, so the clock has to
-  // wait for the first player however long that takes.
+  // A page in the window may first want a click or a sign-in, and finding out where
+  // a video plays takes a while too, so the clock has to wait for the first player
+  // however long that takes.
   useEffect(() => {
-    if (inWindow && item) onElsewhere(item.id);
-  }, [inWindow, item?.id, onElsewhere]);
+    if ((inWindow || checking) && item) onElsewhere(item.id);
+  }, [inWindow, checking, item?.id, onElsewhere]);
 
   // Whoever watches over there is watching, however hidden this tab is.
   useEffect(() => {
@@ -378,7 +410,7 @@ export const SyncPlayer = forwardRef<SyncPlayerHandle, Props>(function SyncPlaye
     reportedBuffering.current = false;
     onBuffering(false);
 
-    if (!item || !mountRef.current) {
+    if (!item || !mountRef.current || checking) {
       adapterRef.current?.destroy();
       adapterRef.current = null;
       return;
@@ -426,15 +458,25 @@ export const SyncPlayer = forwardRef<SyncPlayerHandle, Props>(function SyncPlaye
         // ask the server to stream it for us instead of giving up.
         if (kind === 'embed-refused' && item.source === 'youtube' && askingFor.current !== item.id) {
           askingFor.current = item.id;
+          // The restream's reason is the useful one - it says whether this
+          // is an age gate, a switched-off feature, or yt-dlp falling over.
+          const giveUp = (reason: string) => {
+            setLoadError(reason);
+            onError(message);
+            onElsewhere(item.id);
+          };
+          const known = placeOf(item);
+          if (known?.place === 'window' && known.reason) {
+            giveUp(known.reason);
+            return;
+          }
           void api
             .post<{ url: string }>('/restream/resolve', { source: item.source, sourceId: item.sourceId })
             .then((res) => setRestream({ itemId: item.id, url: res.url }))
             .catch((err) => {
-              // The restream's reason is the useful one - it says whether this
-              // is an age gate, a switched-off feature, or yt-dlp falling over.
-              setLoadError(err instanceof Error ? err.message : message);
-              onError(message);
-              onElsewhere(item.id);
+              const reason = err instanceof Error ? err.message : message;
+              learnPlace(item, { place: 'window', reason });
+              giveUp(reason);
             });
           return;
         }
@@ -449,7 +491,10 @@ export const SyncPlayer = forwardRef<SyncPlayerHandle, Props>(function SyncPlaye
         needsViewer.current = needed;
         if (needed && reportedBuffering.current) reportStuck(false, 'player needs the viewer');
         // Playing after all (signed in, bot check passed): the error is history.
-        if (!needed) setLoadError(null);
+        if (!needed) {
+          setLoadError(null);
+          embedIsStuck(false);
+        }
         onNeedsViewer(needed, !needed);
       },
       onStarted: (position, afterMs) => {
@@ -470,7 +515,7 @@ export const SyncPlayer = forwardRef<SyncPlayerHandle, Props>(function SyncPlaye
       if (adapterRef.current === adapter) adapterRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [item?.id, item?.source, item?.sourceId, restreamUrl, reloads, inWindow]);
+  }, [item?.id, item?.source, item?.sourceId, restreamUrl, reloads, place]);
 
   const people = useMemo(
     () =>
@@ -483,9 +528,12 @@ export const SyncPlayer = forwardRef<SyncPlayerHandle, Props>(function SyncPlaye
   /* ---- the sync window keeps itself in step; it only has to know the room ---- */
   useEffect(() => {
     if (inWindow) adapterRef.current?.follow?.({ playback, serverOffset, canControl, canFollow: canControl && canQueue, people });
-    else if (link.window !== 'closed') syncWindow.idle(!item);
+    else if (!windowOpen) return;
+    else if (!item) syncWindow.idle();
+    else if (checking) syncWindow.hold();
+    else syncWindow.close();
     // Every heartbeat brings a new playback object, and the window needs those too.
-  }, [playback, serverOffset, canControl, canQueue, people, item?.id, item?.sourceId, inWindow, link.window]);
+  }, [playback, serverOffset, canControl, canQueue, people, item?.id, item?.sourceId, place, link.window]);
 
   /* ---- volume / mute ---- */
   useEffect(() => {
@@ -883,13 +931,24 @@ export const SyncPlayer = forwardRef<SyncPlayerHandle, Props>(function SyncPlaye
           item={item}
           link={link}
           canControl={canControl}
-          canPlayHere={item.source !== 'external' && askingFor.current !== item.id}
+          canPlayHere={known?.place !== 'window' || Boolean(known.assumed)}
           onPlayHere={() => {
-            setWindowFor(null);
+            embedIsStuck(false);
+            syncWindow.keepFor(null);
             syncWindow.close();
           }}
           onSkip={onSkip}
         />
+      )}
+      {checking && (
+        <div className="stage-overlay sync-window-card">
+          <div className="inner" role="status" style={{ fontWeight: 600 }}>
+            <div>
+              <span className="spinner" style={{ width: 13, height: 13, marginRight: 8, verticalAlign: '-1px' }} />
+              Checking whether this one plays here…
+            </div>
+          </div>
+        </div>
       )}
       {loadError && !reachingPlayer && !inWindow && (
         <div className="stage-overlay">

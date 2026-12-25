@@ -134,6 +134,8 @@ export interface PlaybackState {
   currentItemId: string | null;
   /** The selected video itself - a playlist episode is not in the queue. */
   item?: QueueItem | null;
+  /** What follows by itself once this one is over. */
+  next?: Pick<QueueItem, 'source' | 'sourceId'> | null;
   /** Saved playlist the room plays from; null means the queue. */
   playlistId?: string | null;
   playlistName?: string | null;

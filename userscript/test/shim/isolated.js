@@ -3,7 +3,19 @@ const api = globalThis.browser ?? globalThis.chrome;
 const isFirefox = typeof window.wrappedJSObject === 'object'; // getBrowserInfo is not there in content scripts
 
 const ask = (msg) => new Promise((resolve) => api.runtime.sendMessage(msg, resolve));
-const loadAll = () => new Promise((resolve) => api.storage.local.get(null, resolve));
+const readAll = () => new Promise((resolve) => api.storage.local.get(null, (values) => {
+  const failed = api.runtime.lastError;
+  resolve(failed ? undefined : values);
+}));
+/** A freshly started Firefox now and then answers the first question with an error instead of the values. */
+const loadAll = async () => {
+  for (let tries = 0; tries < 50; tries++) {
+    const values = await readAll();
+    if (values) return values;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  throw new Error('the storage does not answer');
+};
 
 if (isFirefox) {
   // As with "@sandbox JavaScript": the script runs outside the page, behind Xrays.

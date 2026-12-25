@@ -208,6 +208,15 @@ export function currentMedia(room: RoomRow): QueueItemDTO | null {
   };
 }
 
+/** What the room moves on to by itself, if anything. */
+export function upNext(room: RoomRow): QueueItemDTO | null {
+  if (!room.current_item_id) return null;
+  const id = room.playlist_id
+    ? nextEpisodeId(room.playlist_id, room.current_item_id, room.repeat_mode)
+    : nextItemId(room.id, room.current_item_id, room.repeat_mode);
+  return id && id !== room.current_item_id ? currentMedia({ ...room, current_item_id: id }) : null;
+}
+
 export function nextEpisodeId(playlistId: string, currentId: string | null, repeat: string): string | null {
   const rows = playlistItemRows(playlistId);
   if (rows.length === 0) return null;

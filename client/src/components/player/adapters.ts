@@ -174,6 +174,45 @@ function loadYouTubeApi(): Promise<void> {
   return ytReady;
 }
 
+/** The uploader, an age limit or the bot check: the embed says no, a restream may still work. */
+const REFUSED = new Set([5, 101, 150]);
+
+/**
+ * Would the embed play this one? It says so while loading, within about a
+ * second and without playing anything.
+ */
+export function askEmbed(videoId: string): Promise<'plays' | 'refused' | 'broken'> {
+  const box = document.createElement('div');
+  box.style.cssText = 'position:fixed;left:-9999px;top:0;width:320px;height:180px';
+  box.inert = true;
+  const host = document.createElement('div');
+  box.appendChild(host);
+  let player: any = null;
+  return new Promise<'plays' | 'refused' | 'broken'>((resolve) => {
+    setTimeout(() => resolve('broken'), 10_000);
+    loadYouTubeApi().then(
+      () => {
+        document.body.appendChild(box);
+        player = new window.YT.Player(host, {
+          videoId,
+          width: '320',
+          height: '180',
+          playerVars: { autoplay: 0, controls: 0, origin: window.location.origin },
+          events: {
+            // Only a video it will play has a length. A live stream has none either, so give the refusal time to come.
+            onReady: () => (player.getDuration?.() > 0 ? resolve('plays') : setTimeout(() => resolve('plays'), 1500)),
+            onError: (e: { data: number }) => resolve(REFUSED.has(e.data) ? 'refused' : 'broken'),
+          },
+        });
+      },
+      () => resolve('broken')
+    );
+  }).finally(() => {
+    player?.destroy?.();
+    box.remove();
+  });
+}
+
 class YouTubeAdapter implements Adapter {
   readonly kind = 'youtube';
   readonly supportsRate = true;
@@ -295,9 +334,7 @@ class YouTubeAdapter implements Adapter {
             // Also what YouTube's "Sign in to confirm you're not a bot" check reports.
             150: "YouTube won't play this here - it may want you to sign in (bot check), or the uploader blocks embedding",
           };
-          // 101 and 150 are the same refusal reported through two code paths.
-          const refused = e.data === 101 || e.data === 150 || e.data === 5;
-          this.cb.onError(messages[e.data] || 'YouTube could not play this video', refused ? 'embed-refused' : 'other');
+          this.cb.onError(messages[e.data] || 'YouTube could not play this video', REFUSED.has(e.data) ? 'embed-refused' : 'other');
         },
       },
     });

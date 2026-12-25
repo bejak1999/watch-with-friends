@@ -61,7 +61,7 @@ export function SyncWindowCard({
     title = 'Watch this one in the sync window';
     text = link.popupBlocked
       ? 'Your browser blocked the window. Allow pop-ups for this page, then try again.'
-      : 'The original site opens in its own window and follows the room. Its own buttons work for everybody. The next videos open there too.';
+      : 'The original site opens in its own window and follows the room. Its own buttons work for everybody. It closes by itself as soon as a video plays here again.';
   } else if (phase === 'refused') {
     title = 'The site does not play this video for you';
     text = link.reason ?? undefined;

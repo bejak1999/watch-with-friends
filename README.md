@@ -426,12 +426,13 @@ the original page opens in a window of its own, and
 
 - Play, pause, seek and speed work from both sides: the site's own buttons and keys steer the room, for
   everybody who is allowed to.
-- The next video from the queue or playlist opens in the same window. Bookmarks, watched marks and *wait for
+- The next video that needs it opens in the same window. Bookmarks, watched marks and *wait for
   everyone* work as usual.
-- Playlists may mix everything. While the window is open, every YouTube video goes there, normal ones too, and
-  one follows the other without a click. Files and other sources play in the room, and the window waits for its
-  next turn. Going to a different site can take one click for the sound, unless the browser allows it there; the
-  clock waits for that click.
+- The window is only there for what cannot play in the room. As soon as a video can, embedded or streamed by the
+  server, it plays in the room and the window closes by itself. While the window is open, the room looks ahead at
+  the next video, so one restricted video follows the other in the same window without a click or a gap.
+- Playlists may mix everything. Whenever the window has closed in between, opening it again takes one click, as
+  browsers insist on that. Going to a different site can take one for the sound, too. The clock waits for it.
 - Any link can be queued. If the room cannot play it, *Add media* says that it goes to the sync window.
 - `F11` hides the browser's address bar. The site's own fullscreen button works too.
 

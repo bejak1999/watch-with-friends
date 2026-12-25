@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Watch With Friends – Sync-Fenster
 // @namespace    watch-with-friends
-// @version      1.2.0
+// @version      1.3.0
 // @description  Hält ein Video auf seiner Originalseite synchron mit deinem Watch-With-Friends-Raum – für alles, was sich nicht einbetten lässt (z. B. YouTube mit Altersbeschränkung). Außerhalb des Sync-Fensters tut das Skript nichts.
 // @match        *://*/*
 // @run-at       document-start
@@ -35,7 +35,7 @@
 (() => {
   'use strict';
 
-  const VERSION = '1.2.0';
+  const VERSION = '1.3.0';
   /** Ändert sich nur, wenn alte Skripte mit neuen Raum-Seiten nicht mehr reden können. */
   const PROTOCOL = 1;
   /** Trägt der eigene Server beim Ausliefern ein. */
@@ -1488,6 +1488,12 @@
       if (name === 'focus') window.focus();
       if (name === 'close') {
         this.release(true);
+        // Tampermonkey schließt den letzten Tab eines Fensters nicht. Die Seite selbst darf es: Der Raum hat es geöffnet.
+        try {
+          page().close();
+        } catch {
+          /* dann eben über Tampermonkey */
+        }
         window.close();
       }
     }
@@ -1757,10 +1763,10 @@
         if (text && text.textContent !== b) text.textContent = b;
       };
       if (this.stoodDown) say(TEXT.replaced.title, TEXT.replaced.text);
+      else if (this.room?.windowId === '') say('Das Video läuft jetzt im Raum', 'Dieses Fenster wird nicht mehr gebraucht. Du kannst es schließen.');
       else if (!connected) say('Warte auf den Raum …', 'Lass den Raum-Tab offen. Das nächste Video erscheint hier.');
       else if (this.room.mode === 'gone') say(TEXT.gone.title, TEXT.gone.text);
       else if (this.room.empty) say('Gerade läuft nichts', 'Lass das Fenster offen: Das nächste Video erscheint wieder hier.');
-      else if (this.room.mode === 'idle') say('Dieses Video läuft im Raum', 'Lass das Fenster offen: Das nächste Video für das Sync-Fenster erscheint wieder hier.');
       else say('Öffne das Video …', this.room.title || '');
       this.phase = 'idle';
       this.publish();

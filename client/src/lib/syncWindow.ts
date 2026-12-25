@@ -87,6 +87,8 @@ export interface SyncWindowState {
   hidden: boolean;
   host: string | null;
   reason: string | null;
+  /** This video belongs in the window, whether that is open right now or not. */
+  keptFor: string | null;
 }
 
 export interface RoomClock {
@@ -153,6 +155,8 @@ class SyncWindow {
     hidden: false,
     host: null,
     reason: null,
+    // Survives a reload of the room, so that one does not stop the window.
+    keptFor: remembered('wwf.syncFor') || null,
   };
   private listeners = new Set<() => void>();
   private eventListeners = new Set<(e: WindowEvent) => void>();
@@ -296,6 +300,12 @@ class SyncWindow {
     this.eventListeners.forEach((fn) => fn({ id: 0, at: Date.now(), type: 'diag' }));
   }
 
+  keepFor(itemId: string | null): void {
+    if (itemId === this.state.keptFor) return;
+    remember('wwf.syncFor', itemId ?? '');
+    this.set({ keptFor: itemId });
+  }
+
   /** Has to run inside a click, or the browser blocks the window. */
   open(): void {
     this.start();
@@ -321,7 +331,7 @@ class SyncWindow {
     this.post({ ...this.lastRoom, command: { id: Date.now(), name: 'focus' } });
   }
 
-  /** Back to playing in the room. The window closes, or says that it may be closed. */
+  /** The video plays in the room itself. The window closes, or says that it may be closed. */
   close(): void {
     this.lastRoom = { mode: 'idle' };
     this.post({ mode: 'idle', command: { id: Date.now(), name: 'close' } });
@@ -353,9 +363,18 @@ class SyncWindow {
     });
   }
 
-  /** This video plays in the room itself, or nothing does; the window waits for the next one. */
-  idle(empty: boolean): void {
-    this.post({ mode: 'idle', empty });
+  /** Nothing plays at all; the window waits for the next one. */
+  idle(): void {
+    this.post({ mode: 'idle', empty: true });
+  }
+
+  /** Not clear yet whether the next video needs the window: the one over there stops where it is. */
+  hold(): void {
+    const room = this.lastRoom as { mode?: string; isPlaying?: boolean; starting?: boolean; position: number; rate: number; stateAt: number; offset: number };
+    if (room.mode !== 'play') return;
+    const now = Date.now() + room.offset;
+    const ran = room.isPlaying && !room.starting ? (Math.max(0, now - room.stateAt) / 1000) * room.rate : 0;
+    this.post({ ...room, isPlaying: false, waiting: false, starting: false, position: room.position + ran, stateAt: now });
   }
 
   /** The viewer left the room. */
