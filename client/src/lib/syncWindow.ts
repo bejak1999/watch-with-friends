@@ -24,6 +24,7 @@ export type WindowPhase =
   | 'playing'
   | 'paused'
   | 'waiting'
+  | 'ahead'
   | 'ended'
   | 'ad'
   | 'click'
@@ -37,6 +38,7 @@ export type WindowPhase =
 
 interface WindowMessage {
   at: number;
+  protocol?: number;
   windowId: string;
   itemId: string | null;
   phase: WindowPhase;
@@ -157,6 +159,8 @@ class SyncWindow {
   private lastEvent = 0;
   private heardAt = 0;
   private openedAt = 0;
+  private opened: Window | null = null;
+  private checkedAt = 0;
   private turning = false;
   private last: WindowMessage | null = null;
   private lastRoom: Record<string, unknown> = {};
@@ -195,10 +199,6 @@ class SyncWindow {
       if (e.data.type === 'hello') this.onScript(String(e.data.version ?? ''), Number(e.data.protocol));
       if (e.data.type === 'window' && e.data.session === this.session) this.onWindow(e.data.msg as WindowMessage | null);
     });
-    // This tab going away is not the viewer leaving: a reload picks the window up again.
-    window.addEventListener('pagehide', () => {
-      if (this.state.window !== 'closed') this.post({ ...this.lastRoom, mode: 'gone', pause: false });
-    });
 
     const hello = () => window.postMessage({ wwfSync: 'page', type: 'hello', session: this.session }, window.location.origin);
     hello();
@@ -229,6 +229,12 @@ class SyncWindow {
   private onWindow(msg: WindowMessage | null): void {
     if (!msg || typeof msg !== 'object' || !this.windowId || msg.windowId !== this.windowId) return;
     if (msg.replay && (Date.now() - msg.at > SILENT_MS || msg.phase === 'leaving')) return;
+    // Tampermonkey updates on its own time: the next page over there can already
+    // run a newer script than the one that came with this tab.
+    if (msg.protocol !== undefined && msg.protocol !== PROTOCOL && this.state.script !== 'mismatch') {
+      diag('win-script-mismatch', { window: msg.protocol, room: PROTOCOL }, 'warn');
+      this.set({ script: 'mismatch' });
+    }
 
     this.last = msg;
     this.heardAt = Date.now();
@@ -260,17 +266,24 @@ class SyncWindow {
   }
 
   private checkAlive(): void {
+    const now = Date.now();
+    // This tab was asleep itself (computer, frozen tab): let the window speak first.
+    if (now - this.checkedAt > 5000) this.heardAt = now;
+    this.checkedAt = now;
     if (this.state.window === 'closed') return;
-    const quiet = Date.now() - Math.max(this.heardAt, this.openedAt);
+    const quiet = now - Math.max(this.heardAt, this.openedAt);
     const limit =
-      this.state.window === 'opening' || this.turning
-        ? TURNING_MS
-        : this.state.phase === 'leaving'
-          ? LEFT_MS
+      this.state.phase === 'leaving'
+        ? // The old page only goes once the new one has answered, so the next word is due soon.
+          LEFT_MS
+        : this.state.window === 'opening' || this.turning
+          ? TURNING_MS
           : this.state.hidden
             ? SILENT_HIDDEN_MS
             : SILENT_MS;
-    if (quiet > limit) {
+    // Only our own first page can be asked directly; the sites after it cut the connection.
+    const shut = this.state.window === 'opening' && this.opened?.closed;
+    if (quiet > limit || shut) {
       diag('win-gone', { phase: this.state.phase, quietS: Math.round(quiet / 1000) });
       this.last = null;
       this.set({ window: 'closed', phase: null, itemId: null });
@@ -293,6 +306,7 @@ class SyncWindow {
       `wwf-sync-${this.windowId}`,
       `popup,width=${width},height=${height}`
     );
+    this.opened = opened;
     diag('win-open', { blocked: !opened });
     this.set({ window: opened ? 'opening' : 'closed', popupBlocked: !opened, phase: null, itemId: null, hidden: false });
     this.post(this.lastRoom);
@@ -333,9 +347,9 @@ class SyncWindow {
     });
   }
 
-  /** This video plays in the room itself; the window waits for the next one. */
-  idle(): void {
-    this.post({ mode: 'idle' });
+  /** This video plays in the room itself, or nothing does; the window waits for the next one. */
+  idle(empty: boolean): void {
+    this.post({ mode: 'idle', empty });
   }
 
   /** The viewer left the room. */

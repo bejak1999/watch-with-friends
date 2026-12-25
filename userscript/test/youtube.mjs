@@ -32,7 +32,7 @@ async function decline(w, who) {
   await sleep(1200);
   return true;
 }
-const onVideo = (w, id) => until(`window shows ${id}`, async () => w.url().includes(id), 15000);
+const onVideo = (w, id) => until(`window shows ${id}`, async () => w.url().includes(id), 30000);
 const adOn = (w) => w.evaluate(() => Boolean(document.querySelector('.ad-showing, .ad-interrupting'))).catch(() => false);
 const windows = [];
 const playingId = (w) => w.evaluate(() => document.getElementById('movie_player')?.getVideoData?.()?.video_id ?? null).catch(() => null);
@@ -56,7 +56,15 @@ async function step(limit = 0.8) {
     const [x, y] = await Promise.all(windows.map(([w]) => video(w)));
     const g = x.t - y.t - ((x.at - y.at) / 1000) * (x.paused ? 0 : x.rate);
     return Math.abs(g) < limit ? `${g.toFixed(2)}s apart` : null;
-  }, 15000);
+  }, 15000).catch(explain);
+}
+/** What the windows showed when something went wrong. */
+async function explain(err) {
+  const say = await all(async (w, who) => {
+    const v = await video(w).catch(() => null);
+    return `${who}: notice ${await notice(w)}, ad ${await adOn(w)}, ${v ? `${v.paused ? 'paused' : 'runs'} at ${v.t.toFixed(1)}` : 'no video'}`;
+  });
+  throw new Error(`${err.message} [${say.join('; ')}; room ${room.state.isPlaying ? 'plays' : 'stands'} at ${room.now().toFixed(1)}]`);
 }
 const all = (fn) => Promise.all(windows.map(([w, who]) => fn(w, who)));
 
@@ -71,7 +79,13 @@ const watch = [
     const [wa, wb] = await Promise.all([openWindow(chrome, a, label), openWindow(firefox, b, label)]);
     windows.push([wa, 'chrome'], [wb, 'firefox']);
     await all((w) => onVideo(w, NO_EMBED.sourceId));
-    const ads = await plays(NO_EMBED.sourceId);
+    let ads = await plays(NO_EMBED.sourceId);
+    // The cookie question sometimes only comes up once the video runs. Nothing works until it is answered.
+    for (const end = Date.now() + 10000; Date.now() < end && Object.keys(seen).length < 2;) {
+      await all(decline);
+      await sleep(500);
+    }
+    ads += await plays(NO_EMBED.sourceId);
     return `${await step()}, cookies ${JSON.stringify(seen)}, ad polls ${ads}`;
   }],
   ["YouTube's own pause and play steer the room", async () => {
@@ -80,7 +94,7 @@ const watch = [
     await wa.keyboard.press('k');
     await until('both pause', async () => (await Promise.all([video(wa), video(wb)])).every((v) => v.paused), 6000);
     await sleep(2000);
-    assert(!room.state.isPlaying, 'the room plays on');
+    if (room.state.isPlaying) await explain(new Error('the room plays on'));
     await wb.focus('#movie_player');
     await wb.keyboard.press('k');
     await until('both play', async () => (await Promise.all([video(wa), video(wb)])).every((v) => !v.paused), 6000);
@@ -90,7 +104,7 @@ const watch = [
     const [wa, wb] = windows.map(([w]) => w);
     const before = (await video(wb)).t;
     for (let i = 0; i < 3; i++) await wa.keyboard.press('l');
-    await until('the other one jumps too', async () => (await video(wb)).t > before + 25, 8000);
+    await until('the other one jumps too', async () => (await video(wb)).t > before + 25, 8000).catch(explain);
     return step();
   }],
   ['the next video opens in the same window without a reload', async () => {

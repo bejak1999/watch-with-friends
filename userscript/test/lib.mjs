@@ -5,8 +5,10 @@
  * worlds - so autoplay rules, window.opener cuts and timers are the real ones.
  *
  *   npm run build && npm i --no-save puppeteer-core
- *   node userscript/test/room.mjs    files|lists|youtube       the room without the script
+ *   node userscript/test/room.mjs    files|lists|skips|youtube the room without the script
  *   node userscript/test/local.mjs   controls|players|series   fixture pages, no internet
+ *                                    closing|opening|moving|tabs|updates   windows, tabs and versions that come and go
+ *                                    skips|ads|patience        SponsorBlock, ads or a blocker on one side only
  *   node userscript/test/youtube.mjs watch|gated               the real YouTube
  *   node userscript/test/sites.mjs   chrome|firefox URL…       does it find the player there?
  *   node userscript/test/trace.mjs   chrome|firefox PORT URL   and if not, who touched it?
@@ -57,19 +59,22 @@ async function loadPuppeteer() {
 
 export async function startServer(port) {
   const password = crypto.randomBytes(12).toString('hex');
-  const child = spawn(process.execPath, [path.join(ROOT, 'server', 'dist', 'index.js')], {
-    env: { ...process.env, PORT: String(port), DATA_DIR: temp('data'), ADMIN_USERNAME: 'alice', ADMIN_PASSWORD: password, LOG_LEVEL: 'info' },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  const log = [];
-  for (const s of [child.stdout, child.stderr]) s.on('data', (d) => log.push(...String(d).split('\n').filter(Boolean)));
-  cleanups.unshift(() => new Promise((r) => { child.once('exit', r); child.kill(); setTimeout(r, 2000); }));
+  const env = { ...process.env, PORT: String(port), DATA_DIR: temp('data'), ADMIN_USERNAME: 'alice', ADMIN_PASSWORD: password, LOG_LEVEL: 'info' };
   const base = `http://localhost:${port}`;
-  for (let i = 0; ; i++) {
-    if (await fetch(`${base}/api/health`).then((r) => r.ok, () => false)) break;
-    if (i > 60) throw new Error(`server did not start:\n${log.join('\n')}`);
-    await sleep(150);
-  }
+  const log = [];
+  let child = null;
+  const up = async () => {
+    child = spawn(process.execPath, [path.join(ROOT, 'server', 'dist', 'index.js')], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    for (const s of [child.stdout, child.stderr]) s.on('data', (d) => log.push(...String(d).split('\n').filter(Boolean)));
+    for (let i = 0; ; i++) {
+      if (await fetch(`${base}/api/health`).then((r) => r.ok, () => false)) break;
+      if (i > 60) throw new Error(`server did not start:\n${log.join('\n')}`);
+      await sleep(150);
+    }
+  };
+  const down = () => new Promise((r) => { child.once('exit', r); child.kill(); setTimeout(r, 2000); });
+  cleanups.unshift(down);
+  await up();
   const call = async (cookie, method, url, body) => {
     const res = await fetch(`${base}/api${url}`, { method, headers: { 'content-type': 'application/json', ...(cookie ? { cookie } : {}) }, body: body && JSON.stringify(body) });
     const data = await res.json().catch(() => null);
@@ -79,7 +84,9 @@ export async function startServer(port) {
   const admin = (await call(null, 'POST', '/auth/login', { username: 'alice', password })).cookie;
   const { codes } = (await call(admin, 'POST', '/admin/codes', {})).data;
   const bob = (await call(null, 'POST', '/auth/register', { code: codes[0], username: 'bob', password, displayName: 'bob' })).cookie;
-  return { base, log, cookies: { alice: admin, bob }, api: (who, ...rest) => call({ alice: admin, bob }[who], ...rest).then((r) => r.data) };
+  /** What a new image does: the server goes away for a moment and comes back with the same data. */
+  const restart = async (ms) => { await down(); await sleep(ms); await up(); };
+  return { base, log, restart, cookies: { alice: admin, bob }, api: (who, ...rest) => call({ alice: admin, bob }[who], ...rest).then((r) => r.data) };
 }
 
 /** A room plus a socket of alice's that queues things and knows what the room is doing. */
@@ -149,11 +156,11 @@ export async function startFixtures(port, mediaDir) {
 
 /* ---------------- browsers ---------------- */
 
-async function buildShim(base, firefox) {
+async function buildShim(base, firefox, change) {
   const dir = temp(firefox ? 'ffx' : 'crx');
   for (const f of ['background.js', 'isolated.js', 'gm.js']) fs.copyFileSync(path.join(HERE, 'shim', f), path.join(dir, f));
   // Taken from the server, so what is tested is what viewers install.
-  const script = await fetch(`${base}/userscript/wwf-sync.user.js`).then((r) => r.text());
+  const script = change(await fetch(`${base}/userscript/wwf-sync.user.js`).then((r) => r.text()));
   const names = 'GM_getValue, GM_setValue, GM_deleteValue, GM_listValues, GM_addValueChangeListener, GM_getTab, GM_saveTab, GM_registerMenuCommand, unsafeWindow';
   fs.writeFileSync(path.join(dir, 'script.js'), `wwfShim(({ ${names} }) => {\n${script}\n});`);
   const at = { matches: ['*://*/*'], run_at: 'document_start', all_frames: true };
@@ -172,10 +179,10 @@ async function buildShim(base, firefox) {
   return dir;
 }
 
-export async function launch(which, base, { shim = true, headless = process.env.HEADFUL ? false : true } = {}) {
+export async function launch(which, base, { shim = true, script = (js) => js, headless = process.env.HEADFUL ? false : true } = {}) {
   const puppeteer = await loadPuppeteer();
   const firefox = which === 'firefox';
-  const dir = shim ? await buildShim(base, firefox) : null;
+  const dir = shim ? await buildShim(base, firefox, script) : null;
   const browser = await puppeteer.launch(
     firefox
       ? { browser: 'firefox', executablePath: FIREFOX, headless, defaultViewport: null, args: ['--width=1300', '--height=820'], extraPrefsFirefox: { 'media.volume_scale': '0.0', 'intl.accept_languages': 'de,en', ...(process.env.WWF_AUTOPLAY ? { 'media.autoplay.default': 0 } : {}) } }
@@ -199,6 +206,7 @@ export async function enterRoom(browser, server, who, roomId) {
 
 export async function clickText(page, text, timeout = 15000) {
   const until = Date.now() + timeout;
+  let before = null;
   for (;;) {
     const at = await page.evaluate((t) => {
       const el = [...document.querySelectorAll('button, a')].find((b) => b.innerText.trim().includes(t) && !b.disabled);
@@ -207,7 +215,9 @@ export async function clickText(page, text, timeout = 15000) {
       const r = el.getBoundingClientRect();
       return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
     }, text);
-    if (at) return page.mouse.click(at.x, at.y);
+    // Not while the layout still moves, or the click lands next to it.
+    if (at && before && at.x === before.x && at.y === before.y) return page.mouse.click(at.x, at.y);
+    before = at;
     if (Date.now() > until) throw new Error(`no button "${text}" on ${page.url()}: ${(await page.evaluate(() => document.querySelector('.stage')?.innerText ?? document.body.innerText)).slice(0, 300)}`);
     await sleep(150);
   }
@@ -260,6 +270,31 @@ export async function video(page, act = null) {
   }
   return act && where ? inFrame(where, read, act) : best;
 }
+
+/**
+ * What SponsorBlock does to a player, at its most stubborn: whenever the video
+ * is inside one of these parts, however it got there, it goes to the part's end.
+ */
+export async function skipParts(page, parts, { reload = false } = {}) {
+  const arm = (list) => {
+    const go = () => {
+      const v = document.getElementById('v') ?? document.querySelector('video');
+      if (!v) return false;
+      const skip = () => {
+        const hit = !v.paused && window.__parts.find(([from, to]) => v.currentTime >= from - 0.02 && v.currentTime < to - 0.1);
+        if (hit) { window.__skips += 1; v.currentTime = hit[1]; }
+      };
+      if (!window.__parts) { for (const type of ['timeupdate', 'seeking', 'playing']) v.addEventListener(type, skip); setInterval(skip, 50); }
+      window.__parts = list;
+      window.__skips = 0;
+      return true;
+    };
+    if (!go()) document.addEventListener('DOMContentLoaded', go);
+  };
+  if (reload) await page.evaluateOnNewDocument(arm, parts);
+  else await page.evaluate(arm, parts);
+}
+export const skips = (page) => page.evaluate(() => window.__skips);
 
 /** Key of the notice on show, in the page or in the frame that holds the player. */
 export async function notice(page) {

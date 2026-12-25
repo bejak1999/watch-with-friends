@@ -1,0 +1,46 @@
+<!doctype html><meta charset="utf-8"><title>Fixture - YouTube</title>
+<div id="movie_player" class="html5-video-player"><video id="v" controls width="960" height="540"></video></div>
+<script>
+  // Answers for https://www.youtube.com/watch?v=… in the ad tests. Real ads cannot be ordered.
+  const v = document.getElementById('v');
+  const player = document.getElementById('movie_player');
+  const file = (name) => `/media/${name}`;
+  player.getVideoData = () => ({ video_id: new URLSearchParams(location.search).get('v') });
+  player.getPlayerResponse = () => ({ playabilityStatus: { status: 'OK' } });
+  player.playVideo = () => v.play();
+  // Like the real one: the same video element shows the ad, then the video from where it was.
+  window.ad = (ms, { rush = false } = {}) => {
+    const back = v.currentTime;
+    player.classList.add('ad-showing');
+    v.src = file('b.webm');
+    v.play().catch(() => {});
+    if (rush) setTimeout(() => { v.playbackRate = 16; v.currentTime = 19; }, 200);
+    setTimeout(() => {
+      player.classList.remove('ad-showing');
+      v.src = file('a.webm');
+      v.playbackRate = 1;
+      v.currentTime = back;
+      v.play().catch(() => {});
+    }, ms);
+  };
+  // "Ad blockers are not allowed": the site stops its player and puts this on top.
+  window.wall = (on) => {
+    document.querySelector('ytd-enforcement-message-view-model')?.remove();
+    if (!on) return;
+    v.pause();
+    const el = document.createElement('ytd-enforcement-message-view-model');
+    el.style.cssText = 'display:block;position:fixed;inset:100px;background:#fff';
+    document.body.append(el);
+  };
+  // The cookie question, which sometimes only turns up once the video runs.
+  window.consent = (on, { stop = true } = {}) => {
+    document.querySelector('ytd-consent-bump-v2-lightbox')?.remove();
+    if (!on) return;
+    if (stop) v.pause();
+    const el = document.createElement('ytd-consent-bump-v2-lightbox');
+    el.innerHTML = '<tp-yt-paper-dialog style="display:block;position:fixed;inset:100px;background:#fff">Before you continue</tp-yt-paper-dialog>';
+    document.body.append(el);
+  };
+  v.src = file('a.webm');
+  if (window.__preroll) window.ad(window.__preroll);
+</script>

@@ -113,6 +113,8 @@ const STALL_GRACE_MS = 900;
  * Whoever is slower catches up with the clock instead.
  */
 const START_GRACE_MS = 5000;
+/** A part skipped this close to where somebody put the room is one they want to see. */
+const ROOM_SEEK_RESPECT_S = 4;
 /** Cap propagated jumps so a misbehaving player cannot spam the room. */
 const JUMP_BUDGET = 12;
 
@@ -223,7 +225,12 @@ export const SyncPlayer = forwardRef<SyncPlayerHandle, Props>(function SyncPlaye
   const lastSample = useRef<{ time: number; at: number } | null>(null);
   const stalledSince = useRef(0);
   const jumpBudget = useRef(JUMP_BUDGET);
-  const warnedNoControl = useRef(false);
+  /** Where the player keeps turning up although we put it back, and how often. */
+  const pushed = useRef({ to: -10, from: 0, count: 0 });
+  /** Skipped ahead by an extension and paused there until the room arrives. */
+  const ahead = useRef<number | null>(null);
+  const roomMovedTo = useRef(-10);
+  const warnedAhead = useRef(false);
   /** Has this player shown a moving picture for the current video yet? */
   const started = useRef(false);
   /** When it was first asked to play, to judge a slow start. */
@@ -271,6 +278,9 @@ export const SyncPlayer = forwardRef<SyncPlayerHandle, Props>(function SyncPlaye
     startAskedAt.current = 0;
     pauseAt.current = 0;
     jumpBudget.current = JUMP_BUDGET;
+    pushed.current = { to: -10, from: 0, count: 0 };
+    ahead.current = null;
+    roomMovedTo.current = -10;
     reportedBuffering.current = false;
     onBuffering(false);
 
@@ -371,7 +381,7 @@ export const SyncPlayer = forwardRef<SyncPlayerHandle, Props>(function SyncPlaye
   /* ---- the sync window keeps itself in step; it only has to know the room ---- */
   useEffect(() => {
     if (inWindow) adapterRef.current?.follow?.({ playback, serverOffset, canControl, canFollow: canControl && canQueue });
-    else if (link.window !== 'closed') syncWindow.idle();
+    else if (link.window !== 'closed') syncWindow.idle(!item);
     // Every heartbeat brings a new playback object, and the window needs those too.
   }, [playback, serverOffset, canControl, canQueue, item?.id, item?.sourceId, inWindow, link.window]);
 
@@ -401,6 +411,8 @@ export const SyncPlayer = forwardRef<SyncPlayerHandle, Props>(function SyncPlaye
       pauseAt.current = 0;
       // Not before it runs: a seek while loading makes it load all over again.
       if (started.current && !adapter.isLive && Math.abs(adapter.getTime() - target) > HARD_SEEK_DRIFT) {
+        ahead.current = null;
+        roomMovedTo.current = target;
         adapter.seek(target);
         lastSeekAt.current = Date.now();
       lastSample.current = null;
@@ -424,6 +436,10 @@ export const SyncPlayer = forwardRef<SyncPlayerHandle, Props>(function SyncPlaye
         if (reportedBuffering.current) reportStuck(false, 'paused');
       }
       if (!adapter.isLive && Math.abs(adapter.getTime() - playback.position) > 0.6) {
+        if (Math.abs(adapter.getTime() - playback.position) > HARD_SEEK_DRIFT) {
+          ahead.current = null;
+          roomMovedTo.current = playback.position;
+        }
         adapter.seek(playback.position);
         lastSeekAt.current = Date.now();
       lastSample.current = null;
@@ -504,7 +520,7 @@ export const SyncPlayer = forwardRef<SyncPlayerHandle, Props>(function SyncPlaye
         driftRef.current = localTime - expectedPosition(pb, off);
         return;
       }
-      onReport(localTime);
+      if (ahead.current === null) onReport(localTime);
 
       /**
        * Somebody who has not pressed "Join playback" is not watching yet, so
@@ -586,6 +602,30 @@ export const SyncPlayer = forwardRef<SyncPlayerHandle, Props>(function SyncPlaye
       const drift = localTime - target;
       driftRef.current = drift;
 
+      if (ahead.current !== null) {
+        if (!pb.isPlaying || target < ahead.current - 0.15) return;
+        ahead.current = null;
+        lastSample.current = null;
+        lastSeekAt.current = Date.now();
+        adapter.play();
+        return;
+      }
+      const mayTakeAlong = (from: number) => {
+        const since = from - roomMovedTo.current;
+        return live.current.canControl && jumpBudget.current > 0 && !(since > -0.5 && since < ROOM_SEEK_RESPECT_S);
+      };
+      const waitAhead = () => {
+        ahead.current = localTime;
+        adapter.pause();
+        if (reportedBuffering.current) reportStuck(false, 'ahead');
+        diag('ahead', { by: Math.round(drift * 10) / 10 });
+        if (warnedAhead.current) return;
+        warnedAhead.current = true;
+        onNotice(
+          'Something in your browser skipped ahead - probably SponsorBlock. You go on as soon as the room gets there.'
+        );
+      };
+
       /* ---- what did the playhead do since the last tick? ---- */
       const now = Date.now();
       const sample = lastSample.current;
@@ -602,18 +642,16 @@ export const SyncPlayer = forwardRef<SyncPlayerHandle, Props>(function SyncPlaye
         // setting currentTime. Left alone we would drag it back every 400ms and
         // fight the extension forever, so treat the jump as a seek instead.
         if (Math.abs(unexplained) > EXTERNAL_JUMP) {
-          if (live.current.canControl && jumpBudget.current > 0) {
+          if (unexplained > 0 ? mayTakeAlong(target) : live.current.canControl && jumpBudget.current > 0) {
             jumpBudget.current -= 1;
             lastSeekAt.current = now;
             onExternalSeek(localTime);
             return;
           }
-          if (!warnedNoControl.current) {
-            warnedNoControl.current = true;
-            onNotice(
-              'Something in your browser skipped ahead - probably SponsorBlock. ' +
-                'Only hosts can move the room, so you were pulled back in line.'
-            );
+          // Pulling it back would not help: the extension skips the same part again.
+          if (unexplained > 0) {
+            waitAhead();
+            return;
           }
         }
 
@@ -647,6 +685,29 @@ export const SyncPlayer = forwardRef<SyncPlayerHandle, Props>(function SyncPlaye
       if (!settled) return;
 
       const seekThreshold = adapter.supportsFineRate ? HARD_SEEK_DRIFT : COARSE_SEEK_DRIFT;
+
+      if (drift > seekThreshold && moved > 0.05) {
+        /**
+         * Put back and running from the same spot ahead again: SponsorBlock,
+         * which skips its part every time it is reached. Give in the third
+         * time. The room comes along as with any skip, unless somebody has
+         * just moved it here on purpose - then we wait up there for them.
+         */
+        const again = Math.abs(localTime - pushed.current.to) < 1;
+        pushed.current = again
+          ? { ...pushed.current, count: pushed.current.count + 1 }
+          : { to: localTime, from: target, count: 1 };
+        if (pushed.current.count >= 3) {
+          if (mayTakeAlong(pushed.current.from) && !isHidden()) {
+            jumpBudget.current -= 1;
+            lastSeekAt.current = now;
+            onExternalSeek(localTime);
+          } else {
+            waitAhead();
+          }
+          return;
+        }
+      }
 
       if (Math.abs(drift) > seekThreshold) {
         adapter.seek(target + 0.25);

@@ -10,7 +10,6 @@
 
 import { execFile } from 'child_process';
 import { createLogger } from './logger';
-import { cookieStatus, hasCookies, withCookieCopy, type CookieStatus } from './youtubeCookies';
 
 const log = createLogger('restream');
 
@@ -121,10 +120,6 @@ export interface RestreamHealth {
   lastErrorKind: RestreamFailure | null;
   consecutiveFailures: number;
   looksBroken: boolean;
-  /** Whether an age-verified account is stored, and how it has been doing. */
-  cookies: CookieStatus;
-  cookiesWorkedAt: number | null;
-  cookiesRejectedAt: number | null;
 }
 
 const state = {
@@ -133,8 +128,6 @@ const state = {
   lastError: null as string | null,
   lastErrorKind: null as RestreamFailure | null,
   consecutiveFailures: 0,
-  cookiesWorkedAt: null as number | null,
-  cookiesRejectedAt: null as number | null,
 };
 
 /**
@@ -157,9 +150,6 @@ export function restreamHealth(): RestreamHealth {
     lastErrorKind: state.lastErrorKind,
     consecutiveFailures: state.consecutiveFailures,
     looksBroken: looksBroken(),
-    cookies: cookieStatus(),
-    cookiesWorkedAt: state.cookiesWorkedAt,
-    cookiesRejectedAt: state.cookiesRejectedAt,
   };
 }
 
@@ -187,7 +177,7 @@ export function classify(stderr: string): { kind: RestreamFailure; message: stri
     return {
       kind: 'age',
       message:
-        'YouTube wants a signed-in, age-verified account for this one. Restreaming cannot talk its way past that.',
+        'This video is age-restricted, so YouTube only shows it to people who are signed in. Watch it in the sync window with your own account.',
     };
   }
   if (/not a bot|sign in to confirm|use --cookies/.test(s)) {
@@ -236,59 +226,24 @@ async function resolveUncached(pageUrl: string, key: string): Promise<RestreamSo
   }
 
   const started = Date.now();
-  const baseArgs = ['-J', '--no-warnings', '--no-playlist', '--no-progress', '--socket-timeout', '15'];
-
-  const attempt = async (extra: string[]): Promise<string> => {
-    try {
-      const res = await run(r, [...baseArgs, ...extra, pageUrl], 60000);
-      return res.stdout;
-    } catch (err) {
-      const stderr = String((err as { stderr?: string }).stderr || (err as Error).message || '');
-      const verdict = classify(stderr);
-      const detail = stderr.split('\n').filter(Boolean).slice(-1)[0]?.slice(0, 300) || verdict.message;
-      throw new RestreamError(verdict.kind, verdict.message, detail);
-    }
-  };
+  const args = ['-J', '--no-warnings', '--no-playlist', '--no-progress', '--socket-timeout', '15', pageUrl];
 
   let stdout = '';
-  let usedCookies = false;
   try {
-    try {
-      stdout = await attempt([]);
-    } catch (err) {
-      // Only an age gate is worth spending the account on. Anything else fails
-      // the same way signed in, and every signed-in request is one more thing
-      // for YouTube to hold against that account - so it is not used by default.
-      if (!(err instanceof RestreamError) || err.kind !== 'age' || !hasCookies()) throw err;
-      log.info('age gate - retrying with the stored account', { key });
-      usedCookies = true;
-      stdout = await withCookieCopy((file) => attempt(['--cookies', file]));
-    }
+    stdout = (await run(r, args, 60000)).stdout;
   } catch (err) {
-    const e = err instanceof RestreamError ? err : new RestreamError('failed', 'Restreaming failed unexpectedly.');
-    if (e.kind === 'age') {
-      if (usedCookies) {
-        state.cookiesRejectedAt = Date.now();
-        e.message =
-          'YouTube still wants an age check even with the stored account. Its cookies have probably expired, or the ' +
-          'account has not confirmed its age - an admin can upload fresh ones under Admin → Settings → Restream.';
-      } else {
-        e.message =
-          'This video is age-restricted. An admin can store the cookies of an age-verified YouTube account under ' +
-          'Admin → Settings → Restream to unlock these.';
-      }
-    }
+    const stderr = String((err as { stderr?: string }).stderr || (err as Error).message || '');
+    const { kind, message } = classify(stderr);
     state.lastErrorAt = Date.now();
-    state.lastError = e.detail || e.message;
-    state.lastErrorKind = e.kind;
+    state.lastError = stderr.split('\n').filter(Boolean).slice(-1)[0]?.slice(0, 300) || message;
+    state.lastErrorKind = kind;
     // An age gate or a removed video says nothing about yt-dlp's health. Only
     // failures that point at yt-dlp itself count, or the "needs updating"
     // banner would go up after three age-restricted videos in a row.
-    if (e.kind === 'failed' || e.kind === 'botcheck') state.consecutiveFailures += 1;
-    log.warn('resolve failed', { key, kind: e.kind, usedCookies, ms: Date.now() - started, detail: state.lastError });
-    throw e;
+    if (kind === 'failed' || kind === 'botcheck') state.consecutiveFailures += 1;
+    log.warn('resolve failed', { key, kind, ms: Date.now() - started, detail: state.lastError });
+    throw new RestreamError(kind, message, state.lastError);
   }
-  if (usedCookies) state.cookiesWorkedAt = Date.now();
 
   let info: any;
   try {

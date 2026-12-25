@@ -141,18 +141,21 @@ const START_WINDOW_MS = 15_000;
 /**
  * Rooms whose video opens in a window of its own. Everybody has to click first,
  * maybe sign in or answer a cookie prompt, so the clock waits for the first
- * player much longer - otherwise the opening minutes run with nobody watching.
+ * player however long that takes - otherwise it runs with nobody watching.
  */
 const patientStart = new Set<string>();
-const PATIENT_START_MS = 10 * 60_000;
-
-function startWindow(roomId: string): number {
-  return patientStart.has(roomId) ? PATIENT_START_MS : START_WINDOW_MS;
-}
 
 function isStarting(roomId: string): boolean {
   const since = startingSince.get(roomId);
-  return since !== undefined && Date.now() - since < startWindow(roomId);
+  return since !== undefined && (patientStart.has(roomId) || Date.now() - since < START_WINDOW_MS);
+}
+
+/**
+ * For writes that do not name a position. The stored clock runs on while a
+ * video is starting, but nobody has seen any of that time yet.
+ */
+function whereItStands(roomId: string): { position?: number } {
+  return isStarting(roomId) ? { position: roomById(roomId)?.position ?? 0 } : {};
 }
 /**
  * `${roomId}:${userId}` -> a "left" line not posted yet. A background tab gets
@@ -195,7 +198,7 @@ function scheduleEmptyRoomFreeze(roomId: string): void {
     if (onlineUserIds(roomId).size > 0) return;
     const room = roomById(roomId);
     if (room?.is_playing === 1) {
-      writePlayback(roomId, { isPlaying: false });
+      writePlayback(roomId, { isPlaying: false, ...whereItStands(roomId) });
       emitPlayback(roomId);
       // Worth a line: "it was paused when I came back" and "it stopped on its
       // own" look identical from the outside, and this is one of the few
@@ -935,7 +938,7 @@ export function initRealtime(httpServer: HttpServer): Server {
         selectItem(room.id, first.id, true);
         return;
       }
-      const pos = typeof payload?.position === 'number' ? payload.position : projectedPosition(room);
+      const pos = typeof payload?.position === 'number' ? payload.position : whereItStands(room.id).position ?? projectedPosition(room);
       writePlayback(room.id, { isPlaying: true, position: pos });
       endWait(room.id);
       emitPlayback(room.id);
@@ -944,7 +947,7 @@ export function initRealtime(httpServer: HttpServer): Server {
     socket.on('player:pause', (payload: { position?: number }) => {
       if (!guard('control')) return;
       const room = currentRoom()!;
-      const pos = typeof payload?.position === 'number' ? payload.position : projectedPosition(room);
+      const pos = typeof payload?.position === 'number' ? payload.position : whereItStands(room.id).position ?? projectedPosition(room);
       writePlayback(room.id, { isPlaying: false, position: pos });
       // The heartbeat only records while playing, so note the exact spot now:
       // "continue" should land where it was paused, not up to 5s before.
@@ -975,7 +978,7 @@ export function initRealtime(httpServer: HttpServer): Server {
       if (!guard('control')) return;
       const room = currentRoom()!;
       const rate = Math.min(3, Math.max(0.25, Number(payload?.rate) || 1));
-      writePlayback(room.id, { rate });
+      writePlayback(room.id, { rate, ...whereItStands(room.id) });
       emitPlayback(room.id);
     });
 
@@ -1002,7 +1005,7 @@ export function initRealtime(httpServer: HttpServer): Server {
       if (!guard('control')) return;
       const room = currentRoom()!;
       const mode = ['off', 'one', 'all'].includes(String(payload?.mode)) ? String(payload!.mode) : 'off';
-      writePlayback(room.id, { repeatMode: mode });
+      writePlayback(room.id, { repeatMode: mode, ...whereItStands(room.id) });
       emitPlayback(room.id);
     });
 
@@ -1014,7 +1017,8 @@ export function initRealtime(httpServer: HttpServer): Server {
       startingSince.delete(room.id);
       const late = projectedPosition(room) - position;
       // Only ever back by the time it took to load, never to some other place.
-      if (!Number.isFinite(late) || late <= 0.3 || late > startWindow(room.id) / 1000) {
+      const tooFar = !patientStart.has(room.id) && late > START_WINDOW_MS / 1000;
+      if (!Number.isFinite(late) || late <= 0.3 || tooFar) {
         // The clock stands as it is, but it counts from now on - say so.
         emitPlayback(room.id);
         return;
@@ -1106,13 +1110,30 @@ export function initRealtime(httpServer: HttpServer): Server {
       emitPlayback(room.id);
     });
 
-    /** Any viewer may report the end of a track; duplicates are ignored. */
+    /**
+     * Any viewer may report the end of a track; duplicates are ignored. From
+     * somebody without control whose browser skipped the credits it counts
+     * once the room has got there too - they will not say it a second time.
+     */
     socket.on('player:ended', (payload: { itemId?: string }) => {
       const room = currentRoom();
       if (!room || !room.current_item_id) return;
       if (payload?.itemId && payload.itemId !== room.current_item_id) return;
       const since = Date.now() - (lastAdvance.get(room.id) ?? 0);
       if (since < 2000) return;
+      const duration = currentMedia(room)?.duration ?? 0;
+      const early = room.is_playing === 1 && duration > 0 && projectedPosition(room) < duration - 5;
+      if (early && !canControl(room, state.user, memberRole(room.id, state.user.id))) {
+        const left = (duration - projectedPosition(room)) / (room.rate || 1);
+        setTimeout(() => {
+          const now = roomById(room.id);
+          if (!now || now.current_item_id !== room.current_item_id || now.is_playing !== 1) return;
+          if (projectedPosition(now) < duration - 1) return;
+          finishedEpisode(now);
+          advance(now.id, 1);
+        }, left * 1000 + 1500).unref();
+        return;
+      }
       finishedEpisode(room);
       advance(room.id, 1);
     });

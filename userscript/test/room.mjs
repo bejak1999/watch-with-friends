@@ -1,14 +1,14 @@
 /**
  * What the room could do before there was a sync window, in browsers without
- * the userscript. `node room.mjs files|lists|youtube` (youtube needs internet)
+ * the userscript. `node room.mjs files|lists|skips|youtube` (youtube needs internet)
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { assert, clickText, enterRoom, external, launch, makeRoom, run, sleep, startFixtures, startServer, until, video } from './lib.mjs';
+import { assert, clickText, enterRoom, external, launch, makeRoom, run, sleep, startFixtures, startServer, until, video, skipParts, skips } from './lib.mjs';
 
-const GROUPS = { files: 8300, lists: 8310, youtube: 8320 };
+const GROUPS = { files: 8300, lists: 8310, skips: 8360, youtube: 8320 };
 const group = process.argv.splice(2, 1)[0];
-if (!(group in GROUPS)) throw new Error('pick a group: files, lists or youtube');
+if (!(group in GROUPS)) throw new Error('pick a group: files, lists, skips or youtube');
 const media = process.env.WWF_TEST_MEDIA || 'media';
 const server = await startServer(GROUPS[group]);
 const site = await startFixtures(GROUPS[group] + 5, media);
@@ -146,6 +146,80 @@ const lists = [
   }],
 ];
 
+/** SponsorBlock in one browser only, for videos that play in the room itself. */
+const parts = [
+  ["one person's skip skips it for both", async () => {
+    await enter(file('a.webm'));
+    await join();
+    await bothPlay();
+    await sleep(2000);
+    await skipParts(a, [[14, 30]]);
+    room.socket.emit('player:seek', { position: 9 });
+    await both((v) => v.t > 30, 'both are past it', 9000);
+    await sleep(2500);
+    assert((await skips(a)) <= 2, `skipped ${await skips(a)} times`);
+    return inStep();
+  }],
+  ['the other one goes back to see it: the skipper waits at its end', async () => {
+    room.socket.emit('player:seek', { position: 15 });
+    await until('the skipper stands at the end', async () => { const v = await video(a); return v.paused && Math.abs(v.t - 30) < 3; }, 9000);
+    const { t } = await video(b);
+    assert(t > 15 && t < 26, `the other one is at ${t}`);
+    const n = await skips(a);
+    await sleep(3000);
+    assert((await skips(a)) === n, 'still being pulled back and forth');
+    assert(room.state.isPlaying && !(await video(b)).paused, 'the room stopped');
+    await until('both go on', async () => { const [x, y] = await Promise.all([video(a), video(b)]); return !x.paused && !y.paused && Math.abs(x.t - y.t) < 2; }, 16000);
+    return `${n} skips, ${await inStep()}`;
+  }],
+  ['a skipper without control waits, the others notice nothing', async () => {
+    await server.api('alice', 'PATCH', `/rooms/${room.id}`, { controlMode: 'hosts' });
+    await skipParts(b, [[50, 60]]);
+    room.socket.emit('player:seek', { position: 46 });
+    await until('the skipper stands at the end', async () => { const v = await video(b); return v.paused && Math.abs(v.t - 60) < 1.5; }, 9000);
+    assert(!(await video(a)).paused && room.now() < 57, 'the room was moved');
+    await until('both go on', async () => { const [x, y] = await Promise.all([video(a), video(b)]); return !x.paused && !y.paused && Math.abs(x.t - y.t) < 2; }, 16000);
+    await server.api('alice', 'PATCH', `/rooms/${room.id}`, { controlMode: 'everyone' });
+    return `${await skips(b)} skips, ${await inStep()}`;
+  }],
+  ['only viewers without control: the end counts when the room gets there', async () => {
+    await room.add({ ...file('b.webm', 'credits'), duration: 20 }, file('a.webm', 'after the credits'));
+    room.socket.emit('player:select', { itemId: room.queue.at(-2).id });
+    await until('it is on', async () => room.state.item?.title === 'credits' && room.state.isPlaying, 5000);
+    await bothPlay();
+    await server.api('alice', 'PATCH', `/rooms/${room.id}`, { controlMode: 'hosts' });
+    await a.goto(server.base); // the host is elsewhere, only bob watches
+    await b.evaluate(() => { document.querySelector('video').currentTime = 19.8; });
+    await sleep(2500);
+    assert(room.state.item.title === 'credits', 'bob ended it early');
+    await until('the next one follows', async () => room.state.item?.title === 'after the credits', 25000);
+    await server.api('alice', 'PATCH', `/rooms/${room.id}`, { controlMode: 'everyone' });
+    a = await enterRoom(chrome, server, 'alice', room.id);
+    await clickText(a, 'Join playback', 8000);
+    await bothPlay();
+  }],
+  ['a part at the very start', async () => {
+    await skipParts(a, [[0, 12]]);
+    await a.evaluate(() => { delete window.__parts; });
+    await room.add(file('b.webm', 'intro'));
+    // The player is a new element for every video, so catch it as it appears.
+    await a.evaluate(() => {
+      const seen = document.querySelector('video');
+      const timer = setInterval(() => {
+        const v = document.querySelector('video');
+        if (!v || v === seen) return;
+        clearInterval(timer);
+        const skip = () => { if (!v.paused && v.currentTime < 11.9) v.currentTime = 12; };
+        for (const type of ['timeupdate', 'seeking', 'playing']) v.addEventListener(type, skip);
+      }, 20);
+    });
+    room.socket.emit('player:select', { itemId: room.queue.at(-1).id });
+    await until('the intro is on', async () => room.state.item?.title === 'intro', 4000);
+    await until('both are past it', async () => { const [x, y] = await Promise.all([video(a), video(b)]); return x?.t > 12 && y?.t > 12 && !x.paused && !y.paused; }, 9500);
+    return inStep();
+  }],
+];
+
 const youtube = [
   ['a normal YouTube video plays in the room', async () => {
     await enter(yt('dQw4w9WgXcQ', 'normal'), yt('jNQXAC9IVRw', 'short'));
@@ -163,6 +237,20 @@ const youtube = [
     await both((v) => v.t > 59 && v.t < 75, 'both jump', 9000);
     return inStep();
   }],
+  ["SponsorBlock in one browser's embed", async () => {
+    const embed = a.frames().find((f) => /youtube(-nocookie)?\.com\/embed/.test(f.url()));
+    await skipParts(embed, [[84, 100]]);
+    room.socket.emit('player:seek', { position: 78 });
+    await both((v) => v.t > 100, 'both are past it', 16000);
+    const first = await skips(embed);
+    // Back into it on purpose: the one without the extension gets to see it.
+    room.socket.emit('player:seek', { position: 86 });
+    await until('the skipper stands at the end', async () => { const v = await video(a); return v.paused && v.t > 99; }, 12000);
+    const t = (await video(b)).t;
+    assert(t > 86 && t < 98, `the other one is at ${t}`);
+    await until('both go on', async () => { const [x, y] = await Promise.all([video(a), video(b)]); return !x.paused && !y.paused && Math.abs(x.t - y.t) < 2; }, 20000);
+    return `${first} and ${await skips(embed)} skips, ${await inStep()}`;
+  }],
   ['and the next one follows', async () => {
     room.socket.emit('player:next');
     await until('the short one', async () => room.state.item?.title === 'short', 5000);
@@ -172,4 +260,4 @@ const youtube = [
 ];
 
 if (process.env.WWF_LOG) process.on('exit', () => console.log(server.log.filter((l) => /client|sync/.test(l)).slice(-60).join('\n')));
-await run(group, { files, lists, youtube }[group]);
+await run(group, { files, lists, skips: parts, youtube }[group]);

@@ -6,6 +6,10 @@ const PHASES: Partial<Record<WindowPhase, { title: string; text?: string }>> = {
   playing: { title: 'Playing in the sync window' },
   paused: { title: 'Paused in the sync window' },
   waiting: { title: 'The sync window is waiting for everyone' },
+  ahead: {
+    title: 'The sync window is a little ahead',
+    text: 'Something in this browser skipped a part, SponsorBlock for example. It goes on as soon as the room gets there.',
+  },
   ended: { title: 'Finished in the sync window' },
   ad: { title: 'An ad is running in the sync window', text: 'It joins the room again as soon as the ad is over.' },
   click: { title: 'The sync window needs one click', text: 'Your browser only starts sound there once you have clicked the page.' },
@@ -128,6 +132,7 @@ export function SyncWindowCard({
             <a href={SCRIPT_URL} target="_blank" rel="opener">
               Update it
             </a>
+            , then reload this page. Yours keeps working until then.
           </div>
         )}
       </div>

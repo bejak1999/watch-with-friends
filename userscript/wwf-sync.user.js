@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Watch With Friends – Sync-Fenster
 // @namespace    watch-with-friends
-// @version      1.0.0
+// @version      1.1.0
 // @description  Hält ein Video auf seiner Originalseite synchron mit deinem Watch-With-Friends-Raum – für alles, was sich nicht einbetten lässt (z. B. YouTube mit Altersbeschränkung). Außerhalb des Sync-Fensters tut das Skript nichts.
 // @match        *://*/*
 // @run-at       document-start
@@ -35,7 +35,7 @@
 (() => {
   'use strict';
 
-  const VERSION = '1.0.0';
+  const VERSION = '1.1.0';
   /** Ändert sich nur, wenn alte Skripte mit neuen Raum-Seiten nicht mehr reden können. */
   const PROTOCOL = 1;
   /** Trägt der eigene Server beim Ausliefern ein. */
@@ -65,7 +65,7 @@
   };
 
   /** Klicks und Tasten in diesem Frame: unterscheidet Bedienung von dem, was die Seite selbst tut. */
-  const gesture = { at: 0 };
+  const gesture = { at: 0, link: false };
   const watched = new WeakSet();
   /** Auf Seiten mit mehreren Playern zählt vor allem, welchen der Zuschauer angeklickt hat. */
   const chosen = new WeakSet();
@@ -78,6 +78,7 @@
     }
     target.addEventListener('pointerdown', (e) => {
       if (!e.isTrusted) return;
+      gesture.link = e.composedPath().some((el) => el.localName === 'a' && el.href);
       for (const video of known) {
         const box = video.getBoundingClientRect();
         if (e.clientX >= box.left && e.clientX <= box.right && e.clientY >= box.top && e.clientY <= box.bottom) chosen.add(video);
@@ -161,6 +162,9 @@
       if (/^consent\./.test(location.hostname)) return { phase: 'answer', reason: 'consent' };
       const consent = document.querySelector('ytd-consent-bump-v2-lightbox tp-yt-paper-dialog');
       if (consent && consent.getBoundingClientRect().height > 0) return { phase: 'answer', reason: 'consent' };
+      // YouTubes Hinweis an Leute mit Werbeblocker. Was sie damit machen, ist ihre Sache; der Raum läuft weiter.
+      const wall = document.querySelector('ytd-enforcement-message-view-model');
+      if (wall && wall.getBoundingClientRect().height > 0) return { phase: 'answer', reason: 'adblock' };
       let status = null;
       try {
         status = youtube.player()?.getPlayerResponse?.()?.playabilityStatus || null;
@@ -340,6 +344,10 @@
   /** Dasselbe für Player, deren Tempo wir in Ruhe lassen. */
   const COARSE_DRIFT = 1.2;
   const NUDGE_DRIFT = 0.35;
+  /** Einmal dabei, wird bis hierher nachgeregelt. Sonst läge einer davor, der andere dahinter, und beide blieben so. */
+  const NUDGED_DRIFT = 0.1;
+  /** Weiter daneben gelandet als das: noch einmal springen, denn sanft dauerte es eine halbe Minute. */
+  const MISSED_DRIFT = 0.6;
   /** Kleinere Sprünge gehen im Rauschen unter und bewegen den Raum nicht. */
   const USER_JUMP = 1.5;
   const STALL_GRACE_MS = 900;
@@ -395,6 +403,13 @@
       this.seekAt = 0;
       this.seekTarget = null;
       this.failedSeeks = 0;
+      this.nudging = false;
+      /** Gerade gesprungen oder losgelaufen: Wie genau, zeigt sich, sobald das Bild wieder läuft. */
+      this.landing = null;
+      this.movedAt = 0;
+      /** So viel braucht ein Sprung hier, also zielen wir um so viel weiter nach vorn. */
+      this.lead = 0.25;
+      this.misses = { at: 0, count: 0 };
       this.placeTries = 0;
       this.starts = 0;
       this.startedAt = 0;
@@ -413,6 +428,12 @@
       this.pending = null;
       this.deferred = null;
       this.userSeekAt = 0;
+      /** Wohin eine Erweiterung nach unserem Spulen gesprungen ist, und wie oft schon dorthin. */
+      this.pushed = { to: -10, count: 0 };
+      /** Dort steht der Player still, bis der Raum ankommt. */
+      this.ahead = null;
+      /** Wohin der Raum zuletzt gespult wurde. */
+      this.movedTo = -10;
       this.ad = false;
       this.setRate = null;
       this.toldNoControl = 0;
@@ -434,6 +455,7 @@
     play() {
       if (this.bare()) return this.start(this.clock.now());
       this.playAskedAt = this.clock.now();
+      if (!this.landing) this.landing = { at: this.clock.now(), aimed: null };
       if (this.video.paused) this.playEcho = this.playAskedAt;
       let promise;
       try {
@@ -511,6 +533,9 @@
       this.seekAt = now;
       this.seekTarget = to;
       this.sample = null;
+      // Aus dem Stand dauert es immer länger. Daraus lässt sich für Sprünge im Lauf nichts lernen.
+      const running = now - this.movedAt < 1000;
+      this.landing = this.room?.isPlaying ? { at: now, aimed: running ? to - this.target() : null } : null;
       try {
         if (!this.site.driver?.seek || this.site.driver.seek(this.video, to) === false) this.video.currentTime = to;
       } catch {
@@ -560,6 +585,10 @@
         }
       }
       this.pending = this.deferred = null;
+      if (this.room && Math.abs(this.target(room) - this.target()) > USER_JUMP) {
+        this.movedTo = this.target(room);
+        this.ahead = null;
+      }
       // Wir laufen schon und haben es gemeldet, der Server weiß es nur noch nicht.
       if (this.started && room.starting && this.room && !this.room.starting) {
         room = { ...room, starting: false, position: this.room.position, stateAt: this.room.stateAt };
@@ -573,6 +602,7 @@
       const room = this.room;
       if (!room || this.ad || this.finished || !this.site.loaded(room.url) || this.site.blocked()) return;
       this.rate(room.rate || 1);
+      if (this.ahead !== null) return;
       const ready = this.video.readyState >= 1;
       const target = this.target();
       // Auch während der Raum wartet: Wer jetzt lädt, hält ihn nicht noch einmal auf.
@@ -617,6 +647,12 @@
 
     intent(type, patch) {
       const room = this.room;
+      if (type === 'seek' && !this.byHand() && this.time > this.target() + USER_JUMP && !this.mayTakeAlong()) {
+        // Kein Klick, trotzdem weiter vorn: SponsorBlock und Verwandte. Zurückspulen hilft da nicht.
+        this.userSeekAt = 0;
+        this.waitAhead();
+        return;
+      }
       if (!room.canControl) {
         const now = this.clock.now();
         if (now - this.toldNoControl > 4000) {
@@ -670,7 +706,7 @@
         this.pauseCheck = 0;
         const now = this.room;
         if (!(now?.isPlaying || now?.waiting) || now.itemId !== itemId || !this.video.paused || this.video.ended) return;
-        if (this.site.adPlaying() || this.clock.now() - this.emptiedAt < 1500) return;
+        if (this.site.adPlaying() || this.site.blocked() || this.clock.now() - this.emptiedAt < 1500) return;
         if (this.video.seeking) {
           if ((looks += 1) < 12) this.pauseCheck = setTimeout(look, 180);
           return;
@@ -683,15 +719,65 @@
     onSeeking() {
       const now = this.clock.now();
       const ours = this.seekTarget !== null && now - this.seekAt < 2500 && Math.abs(this.time - this.seekTarget) < 1;
-      if (ours || this.live || !this.meantIt()) return;
+      if (ours || this.live || this.site.adPlaying()) return;
+      if (this.ahead !== null && !this.byHand()) return;
+      if (this.room && this.seekTarget !== null && now - this.seekAt < 1500 && !this.byHand() && this.time > this.seekTarget + USER_JUMP) {
+        this.pushedAway();
+        return;
+      }
+      if (!this.meantIt()) return;
       if (Math.abs(this.time - this.target()) < (this.room.isPlaying ? USER_JUMP : 0.6)) return;
       // Beim Ziehen am Regler kommen viele davon; der Takt schickt erst das Ergebnis.
       this.userSeekAt = now;
+      this.ahead = null;
+    }
+
+    /**
+     * Kaum haben wir gespult, steht der Player wieder weiter vorn. SponsorBlock überspringt eine Stelle jedes Mal,
+     * wenn man auf sie trifft; dagegen anzuspulen gäbe ein endloses Hin und Her. Also nachgeben: Der Raum kommt mit
+     * wie bei jedem Sprung – oder wir warten vorn auf ihn (siehe mayTakeAlong).
+     */
+    pushedAway() {
+      const again = Math.abs(this.time - this.pushed.to) < 2.5;
+      this.pushed = { to: this.time, count: again ? this.pushed.count + 1 : 1 };
+      this.seekTarget = null;
+      // Vor dem Start springen Seiten auch einmal von selbst ("weiterschauen bei …").
+      if (!this.started && this.pushed.count < 2) return;
+      if (!this.started) this.begin(this.clock.now(), this.target());
+      if (this.mayTakeAlong()) this.intent('seek', {});
+      else this.waitAhead();
+    }
+
+    /** Nicht, wenn jemand den Raum genau in diese Stelle gespult hat: Der will sie sehen. */
+    mayTakeAlong() {
+      const since = this.target() - this.movedTo;
+      return this.room.canControl && this.clock.visible() && !(since > -0.5 && since < 2.5);
+    }
+
+    waitAhead() {
+      this.ahead = this.time;
+      this.emit('diag', { kind: 'win-ahead', detail: { by: round(this.time - this.target()) } });
+      this.setStuck(false, 'ahead');
+      this.pause();
+    }
+
+    /** Der Player läuft: dem Raum sagen, dass die Uhr ab hier zählt. */
+    begin(now, position) {
+      const room = this.room;
+      this.started = this.settled = true;
+      this.emit('started', { itemId: room.itemId, position: round(position, 3), afterMs: this.askedAt ? now - this.askedAt : 0 });
+      if (room.starting) this.room = { ...room, starting: false, position, stateAt: now + room.offset };
+      this.seekAt = now;
+      this.landing ??= { at: now, aimed: null };
+      this.stalledSince = 0;
+      this.setStuck(false, 'started');
     }
 
     onRate() {
       const room = this.room;
       const rate = this.video.playbackRate;
+      // Manche Blocker spulen Werbung im Zeitraffer vor. Das Tempo geht den Raum nichts an.
+      if (this.site.adPlaying()) return;
       // 0 und winzige Abweichungen sind Streaming-Player, die beim Puffern selbst regeln.
       if (!room || rate < 0.2 || Math.abs(rate - (this.setRate ?? 1)) < 0.01) return;
       if (Math.abs(rate - (room.rate || 1)) < 0.08 || !this.meantIt()) return;
@@ -700,7 +786,15 @@
     }
 
     onEnded() {
-      if (!this.room || !this.started || this.ad || this.site.adPlaying() || this.finished) return;
+      if (!this.room || !this.started || this.ad || this.site.adPlaying() || this.finished || this.ahead !== null) return;
+      if (this.room.isPlaying && !this.byHand() && this.duration - this.target() > 3) {
+        // Den Abspann übersprungen, während der Raum ihn noch zeigt.
+        if (!this.room.canControl) {
+          this.waitAhead();
+          return;
+        }
+        this.intent('seek', {});
+      }
       this.finished = true;
       this.setStuck(false, 'ended');
       this.emit('ended', { itemId: this.room.itemId });
@@ -738,7 +832,7 @@
       const blocked = this.site.blocked();
       if (blocked) {
         this.setStuck(false, blocked.phase);
-        this.sample = null;
+        this.sample = this.landing = null;
         if (!this.video.paused) this.pause();
         return blocked.phase;
       }
@@ -751,6 +845,7 @@
         if (!ad) {
           this.quietUntil = now + 2500;
           this.seekAt = now;
+          this.landing = { at: now, aimed: null };
           this.askedAt = 0;
         }
       }
@@ -788,19 +883,14 @@
       const before = this.sample;
       const moved = before ? time - before.time : 0;
       this.sample = { time, at: now };
+      if (moved > 0.05) this.movedAt = now;
       const wanted = room.isPlaying || room.waiting;
 
       if (!this.started && !this.live) {
         if (wanted && !this.askedAt) this.askedAt = now;
         const off = Math.abs(time - this.target());
         if (moved > 0.05 && moved < 1.5 && !this.video.paused && off < 3) {
-          this.started = true;
-          this.settled = true;
-          this.emit('started', { itemId: room.itemId, position: round(time, 3), afterMs: this.askedAt ? now - this.askedAt : 0 });
-          if (room.starting) this.room = { ...room, starting: false, position: time, stateAt: now + room.offset };
-          this.seekAt = now;
-          this.stalledSince = 0;
-          this.setStuck(false, 'started');
+          this.begin(now, time);
         } else {
           if (!wanted) {
             if (!this.video.paused) this.pause();
@@ -828,6 +918,22 @@
         this.userSeekAt = 0;
         this.intent('seek', {});
         return this.room?.isPlaying ? 'playing' : 'paused';
+      }
+
+      if (this.ahead !== null) {
+        this.sample = null;
+        if (this.ahead - this.target() > 0.15) {
+          if (!this.video.paused && now - this.pauseAskedAt > 1000) this.pause();
+          return room.isPlaying ? 'ahead' : 'paused';
+        }
+        this.ahead = null;
+        this.seekAt = now;
+        if (this.video.ended) {
+          this.onEnded();
+          return 'ended';
+        }
+        this.play();
+        return 'playing';
       }
 
       // Fertig geladen, aber der Raum wartet noch auf jemand anderen.
@@ -880,23 +986,53 @@
       const drift = time - this.target();
       this.drift = drift;
       const backoff = SETTLE_MS * 2 ** Math.min(5, this.failedSeeks);
-      if (!settledDown || now - this.seekAt < backoff) return 'playing';
+      const far = Math.abs(drift) > (this.site.nudge ? HARD_DRIFT : COARSE_DRIFT);
+      // Die wachsende Pause gilt Playern, die nicht springen, wohin sie sollen. Wer angekommen ist, wird nachgeregelt.
+      if (!settledDown || (far && now - this.seekAt < backoff)) return 'playing';
 
-      if (Math.abs(drift) > (this.site.nudge ? HARD_DRIFT : COARSE_DRIFT)) {
+      if (far) {
         // Springt der Player nicht, wohin er soll, dann nicht im Sekundentakt weiter daran rütteln.
         this.failedSeeks += 1;
         if (this.failedSeeks === 4) {
           this.emit('diag', { kind: 'win-seek-refused', level: 'warn', detail: { drift: round(drift) } });
         }
         this.rate(room.rate || 1);
-        this.seek(this.target() + 0.25);
+        this.seek(this.target() + this.lead);
         return 'playing';
       }
       if (now - this.seekAt > 8000) this.failedSeeks = 0;
+      if (this.site.nudge && this.missed(now, drift, moved)) {
+        this.seek(this.target() + this.lead);
+        if (this.landing) this.landing.again = true;
+        return 'playing';
+      }
 
       const base = room.rate || 1;
-      this.rate(this.site.nudge && Math.abs(drift) > NUDGE_DRIFT ? base * (drift > 0 ? 0.94 : 1.06) : base);
+      this.nudging = this.site.nudge && Math.abs(drift) > (this.nudging ? NUDGED_DRIFT : NUDGE_DRIFT);
+      this.rate(this.nudging ? base * (drift > 0 ? 0.94 : 1.06) : base);
       return 'playing';
+    }
+
+    /** Ist der letzte Sprung oder Start so weit danebengegangen, dass sich ein zweiter lohnt? */
+    missed(now, drift, moved) {
+      if (!this.landing) {
+        // Kurze Ladehänger werfen auch ohne Sprung zurück.
+        if (Math.abs(drift) > MISSED_DRIFT && now - this.seekAt > 6000) this.landing = { at: now, aimed: null };
+        return false;
+      }
+      if (moved < 0.05) this.landing.at = now;
+      if (now - this.landing.at < 1200) return false;
+      const { aimed, again } = this.landing;
+      this.landing = null;
+      if (aimed !== null) this.lead = Math.min(2.5, Math.max(0, aimed - drift));
+      if (Math.abs(drift) < MISSED_DRIFT) {
+        this.misses.count = 0;
+        return false;
+      }
+      // Wer eine lahme Leitung hat, soll nicht dauernd nachladen müssen: Bringt es zweimal nichts, ist Pause.
+      if (now - this.misses.at > 30_000) this.misses.count = 0;
+      if (again) this.misses = { at: now, count: this.misses.count + 1 };
+      return this.misses.count < 2;
     }
 
     /** Das Fenster ist wieder vorn: aufholen, was der Browser im Hintergrund angehalten hat. */
@@ -904,7 +1040,7 @@
       this.sample = null;
       this.stalledSince = 0;
       const room = this.room;
-      if (!room?.isPlaying || !this.started || this.finished) return;
+      if (!room?.isPlaying || !this.started || this.finished || this.ahead !== null) return;
       if (this.video.paused) this.play();
       if (!this.live && Math.abs(this.time - this.target()) > 0.75) this.seek(this.target() + 0.1);
     }
@@ -1021,8 +1157,9 @@
     'no-control': { title: 'Nur Hosts steuern diesen Raum', quiet: true },
     waiting: { title: 'Warte auf die anderen …', quiet: true },
     ad: { title: 'Werbung – danach geht es mit dem Raum weiter', quiet: true },
+    ahead: { title: 'Hier wurde etwas übersprungen – gleich ist der Raum auch so weit', quiet: true },
     offline: { title: 'Keine Verbindung zum Raum', text: 'Ist der Raum-Tab noch offen? Bis dahin gehört der Player dir allein.' },
-    gone: { title: 'Du hast den Raum verlassen', text: 'Dieses Fenster kannst du schließen.' },
+    gone: { title: 'Der Raum ist nicht mehr offen', text: 'Dieses Fenster kannst du schließen. Im Raum lässt sich jederzeit ein neues öffnen.' },
     replaced: { title: 'Ein neueres Sync-Fenster hat übernommen', text: 'Dieses hier kannst du schließen.' },
   };
 
@@ -1053,11 +1190,19 @@
     }
 
     /** Vom Dirigenten: Bist du dran, und was macht der Raum? */
-    lead(leading, room) {
+    lead(leading, room, pause = false) {
+      if (pause) this.halt();
       this.leading = leading;
       this.room = leading ? room : null;
       if (!leading) this.drop();
       else if (this.keeper) this.keeper.follow(this.room);
+    }
+
+    halt() {
+      const video = this.keeper?.video ?? this.finder.look()?.video;
+      if (this.keeper) this.keeper.pause();
+      else if (video && this.site.driver?.pause) this.site.driver.pause(video);
+      else video?.pause();
     }
 
     drop() {
@@ -1114,7 +1259,7 @@
     const agent = new Agent((type, data) => top.postMessage({ wwfFrame: token, type, data }, '*'));
     window.addEventListener('message', (e) => {
       if (e.source !== top || e.data?.wwfLead !== token) return;
-      agent.lead(Boolean(e.data.leading), e.data.room);
+      agent.lead(Boolean(e.data.leading), e.data.room, Boolean(e.data.pause));
     });
     whenReady(() => setInterval(() => agent.tick(), TICK_MS));
   }
@@ -1122,6 +1267,8 @@
   // ---------- Dirigent: oberste Seite des Sync-Fensters ----------
 
   const ROOM_STALE_MS = 45_000;
+  /** So lange nach dem Ankommen gilt ein Seitenwechsel noch als Weiterleitung. */
+  const REDIRECT_MS = 15_000;
 
   class Conductor {
     constructor(mark, atHome) {
@@ -1138,6 +1285,7 @@
       this.eventId = Date.now();
       this.frames = new Map();
       this.leader = null;
+      this.lastLeader = null;
       this.notice = new Notice();
       this.flash = null;
       this.bornAt = Date.now();
@@ -1153,6 +1301,7 @@
       this.doneCommand = 0;
       this.stoodDown = false;
       this.leaving = false;
+      this.clickedAway = false;
       this.going = null;
       this.inPage = null;
       this.titled = null;
@@ -1165,11 +1314,14 @@
         if (e.data?.wwfFrame !== this.mark.windowId || !e.source || e.source === window) return;
         this.fromAgent(e.source, e.source, e.data.type, e.data.data || {});
       });
+      // Kommt gleich nach dem Klick, der wegführt. pagehide kommt erst, wenn die neue Seite antwortet.
+      window.addEventListener('beforeunload', () => { this.clickedAway = Date.now() - gesture.at < 2000; });
       window.addEventListener('pagehide', () => {
         this.leaving = true;
         this.phase = 'leaving';
         this.publish(true);
       });
+      window.addEventListener('pageshow', (e) => { if (e.persisted) this.revive(); });
       document.addEventListener('visibilitychange', () => this.publish(true));
 
       if (!this.atHome) this.land();
@@ -1189,17 +1341,62 @@
       });
     }
 
-    /** Erste Seite nach einem Wechsel. Wohin sie auch umgeleitet hat: Das ist jetzt "das Video". */
-    land() {
+    /**
+     * Eine Seite wurde geladen. Leitet die Adresse des Raums gleich weiter, ist das Ziel "das Video".
+     * Lief es schon, war man länger dort oder kam ein Klick auf einen Link, hat dagegen jemand weitergeklickt –
+     * außer die Seite hat sich selbst umgeleitet (Bilibili wechselt nach einigen Sekunden auf die Sprachfassung).
+     */
+    land(revived = false) {
       if (!this.mark.url) return;
-      const there = this.site.same(this.mark.url, location.href);
-      if (there || (this.mark.landed && this.site.same(this.mark.landed, location.href))) return;
-      if (!this.mark.landed && !signInPage()) this.save({ landed: location.href });
-      else if (this.mark.landed) this.leftVideo(true);
+      const { landed, arrived = 0, played } = this.mark;
+      if (this.onVideoPage()) {
+        if (!landed) this.save({ landed: location.href, arrived: Date.now() });
+        return;
+      }
+      // Die Anmeldung ist nur ein Umweg, danach kommt das Video wieder.
+      if (signInPage()) return;
+      const last = parse(GM_getValue(this.winKey, ''));
+      const how = last?.windowId === this.mark.windowId ? last.left : null;
+      const on = played || how === 'link' || Date.now() - arrived > REDIRECT_MS;
+      if (landed && on && (revived || how !== 'by-site' || !this.cameFromVideo())) this.leftVideo(true);
+      else this.save({ landed: location.href, arrived: Date.now() });
+    }
+
+    /** Hat die Video-Seite selbst hierher geführt? */
+    cameFromVideo() {
+      // Adresszeile und Lesezeichen haben keinen Verweis, "Zurück" ist immer Absicht.
+      if (performance.getEntriesByType('navigation')[0]?.type === 'back_forward') return false;
+      return Boolean(document.referrer) && domainOf(document.referrer) === domainOf(this.mark.landed);
+    }
+
+    /** Mit "Zurück" holt der Browser die alte Seite samt Skript aus dem Speicher, statt sie neu zu laden. */
+    revive() {
+      GM_getTab((tab) => {
+        if (!tab?.wwfSync) return;
+        this.mark = tab.wwfSync;
+        this.leaving = this.away = this.clickedAway = false;
+        this.going = this.inPage = null;
+        this.href = location.href;
+        this.pageAt = Date.now();
+        this.phase = 'loading';
+        // Inzwischen hat eine andere Seite gemeldet, mit höheren Nummern.
+        this.events = [];
+        this.eventId = Date.now();
+        this.land(true);
+        this.publish(true);
+        this.onRoom(parse(GM_getValue(this.roomKey, '')));
+      });
     }
 
     onVideoPage() {
       return this.site.same(this.mark.url, location.href) || this.site.same(this.mark.landed, location.href);
+    }
+
+    /** Für die nächste Seite in diesem Tab, siehe land(). */
+    howLeft() {
+      if (this.away) return undefined;
+      if (this.clickedAway) return gesture.link && this.leader ? 'link' : undefined;
+      return this.endedAt ? undefined : 'by-site';
     }
 
     leftVideo(byHand) {
@@ -1241,7 +1438,7 @@
           this.away = false;
           this.pageAt = Date.now();
           this.going = null;
-          this.save({ itemId: room.itemId, url: room.url, landed: location.href });
+          this.save({ itemId: room.itemId, url: room.url, landed: location.href, arrived: Date.now(), played: false });
         } else {
           this.go(room);
           return;
@@ -1265,7 +1462,8 @@
     }
 
     release(pause) {
-      if (pause && this.agent?.keeper) this.agent.keeper.pause();
+      const player = this.leader || this.lastLeader;
+      if (pause && player) this.tell(player, false, true);
       this.lead(null);
     }
 
@@ -1284,7 +1482,7 @@
       this.away = false;
       this.pageAt = Date.now();
       this.endedAt = 0;
-      this.mark = { ...this.mark, itemId: room.itemId, url, landed: null };
+      this.mark = { ...this.mark, itemId: room.itemId, url, landed: null, played: false };
       this.publish(true);
       this.emit('diag', { kind: 'win-goto', detail: { host: toUrl(url)?.hostname } });
       // Erst merken, dann wechseln: Die nächste Seite muss wissen, wofür sie da ist.
@@ -1330,7 +1528,10 @@
         return;
       }
       if (name === 'ended') this.endedAt = Date.now();
-      if (name === 'started') this.reportTitle();
+      if (name === 'started') {
+        this.reportTitle();
+        if (!this.mark.played) this.save({ played: true });
+      }
       this.emit(name, rest);
     }
 
@@ -1346,17 +1547,20 @@
 
     lead(id) {
       if (id === this.leader) return;
-      if (this.leader) this.tell(this.leader, false);
+      if (this.leader) {
+        this.tell(this.leader, false);
+        this.lastLeader = this.leader;
+      }
       this.leader = id;
       this.status = {};
     }
 
-    tell(id, leading) {
+    tell(id, leading, pause = false) {
       const room = leading ? this.room : null;
-      if (id === 'top') this.agent?.lead(leading, room);
+      if (id === 'top') this.agent?.lead(leading, room, pause);
       else {
         try {
-          (this.frames.get(id)?.source || id).postMessage({ wwfLead: this.mark.windowId, leading, room }, '*');
+          (this.frames.get(id)?.source || id).postMessage({ wwfLead: this.mark.windowId, leading, room, pause }, '*');
         } catch {
           /* der Frame ist schon weg */
         }
@@ -1447,8 +1651,7 @@
       if (!this.room.canControl || !this.room.canFollow || this.offered) return;
       const video = [...this.frames.values()].find((f) => f.playing && f.score >= 40);
       if (!video || now - this.awaySince < 1500 || (!this.byHand && this.site.randomNext)) return;
-      const domain = (href) => toUrl(href)?.hostname.split('.').slice(-2).join('.');
-      if (domain(this.mark.url) !== domain(location.href)) return;
+      if (domainOf(this.mark.url) !== domainOf(location.href)) return;
       this.takeRoomAlong();
     }
 
@@ -1469,7 +1672,8 @@
       const show = (key, extra = {}) => this.notice.show(key, { ...TEXT[key], ...extra });
       if (this.stoodDown) return show('replaced');
       if (!connected) return now - this.bornAt > 6000 ? show('offline') : this.notice.hide();
-      if (this.room.mode === 'gone') return show('gone');
+      // Beim Neuladen des Raum-Tabs ist er nur einen Moment weg.
+      if (this.room.mode === 'gone') return this.room.pause || now - this.roomAt > 4000 ? show('gone') : this.notice.hide();
       if (this.flash && now < this.flash.until) return show(this.flash.key);
       if (phase === 'away') {
         const back = { label: 'Zurück zum Raum-Video', run: () => this.moveTo(this.mark.url) };
@@ -1486,7 +1690,7 @@
       }
       if (phase === 'no-video') return show(now - this.pageAt > 40_000 ? 'no-video-long' : 'no-video');
       if (phase === 'login' || phase === 'answer' || phase === 'ad') return show(phase);
-      if (phase === 'waiting') return show('waiting');
+      if (phase === 'waiting' || phase === 'ahead') return show(phase);
       return this.notice.hide();
     }
 
@@ -1501,6 +1705,7 @@
       if (this.stoodDown) say(TEXT.replaced.title, TEXT.replaced.text);
       else if (!connected) say('Warte auf den Raum …', 'Lass den Raum-Tab offen. Das nächste Video erscheint hier.');
       else if (this.room.mode === 'gone') say(TEXT.gone.title, TEXT.gone.text);
+      else if (this.room.empty) say('Gerade läuft nichts', 'Lass das Fenster offen: Das nächste Video erscheint wieder hier.');
       else if (this.room.mode === 'idle') say('Dieses Video läuft im Raum', 'Lass das Fenster offen: Das nächste Video für das Sync-Fenster erscheint wieder hier.');
       else say('Öffne das Video …', this.room.title || '');
       this.phase = 'idle';
@@ -1524,9 +1729,11 @@
       this.sentPhase = this.phase;
       GM_setValue(this.winKey, JSON.stringify({
         at: t,
+        protocol: PROTOCOL,
         windowId: this.mark.windowId,
         itemId: this.mark.itemId ?? null,
         phase: this.phase,
+        left: this.leaving ? this.howLeft() : undefined,
         reason: this.phase === 'refused' ? this.reason : undefined,
         hidden: document.visibilityState !== 'visible',
         host: location.hostname,
@@ -1536,8 +1743,13 @@
     }
   }
 
+  const domainOf = (href) => toUrl(href)?.hostname.split('.').slice(-2).join('.');
+
   function signInPage() {
-    return /^(accounts\.google\.com|login\.|signin\.|auth\.|sso\.)/i.test(location.hostname);
+    return (
+      /^(accounts\.google\.com|login\.|signin\.|auth\.|sso\.)/i.test(location.hostname) ||
+      /\/(log-?in|sign-?in|anmelden|anmeldung)(\/|\.|$)/i.test(location.pathname)
+    );
   }
 
   function pageTitle() {
@@ -1554,6 +1766,7 @@
 
   function runBridge() {
     const listening = new Set();
+    const rooms = new Map();
     // Reste alter Sitzungen: Jeder Raum-Tab hinterlässt zwei Einträge.
     for (const key of GM_listValues()) {
       if (/^(room|win):/.test(key) && Date.now() - (parse(GM_getValue(key, ''))?.at || 0) > 2 * 86_400_000) GM_deleteValue(key);
@@ -1576,7 +1789,17 @@
         const last = parse(GM_getValue(`win:${session}`, ''));
         if (last) toPage({ type: 'window', session, msg: { ...last, replay: true } });
       }
-      if (type === 'room') GM_setValue(`room:${session}`, JSON.stringify(e.data.room));
+      if (type === 'room') {
+        rooms.set(session, e.data.room);
+        GM_setValue(`room:${session}`, JSON.stringify(e.data.room));
+      }
+    });
+    // Raum-Tab zu oder neu geladen. Die Seite selbst kommt hier nicht mehr dazu, etwas zu schicken.
+    window.addEventListener('pagehide', () => {
+      for (const [session, room] of rooms) {
+        if (room?.mode === 'gone') continue;
+        GM_setValue(`room:${session}`, JSON.stringify({ ...room, command: undefined, mode: 'gone', pause: false, at: Date.now() }));
+      }
     });
     hello();
   }

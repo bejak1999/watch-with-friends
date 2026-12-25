@@ -34,7 +34,7 @@ no random strangers. Just you, your friends, and a shared play button.
 | 👑 | **Host controls.** Let everyone drive, or lock playback and the queue to hosts. Promote, remove, or block people. |
 | 🛡️ | **Brute-force protection.** Three free mistakes, then every wrong password doubles the wait — 2s, 4s, 8s… up to 15 minutes. |
 | 🎨 | **Themes.** Dark, Midnight (OLED black) and Light, a pickable accent colour, and three densities — saved to your account. |
-| 🧩 | **Survives SponsorBlock.** When an extension skips ahead, the room follows instead of fighting it — one person's skip skips it for everyone. An ad that freezes one player makes the room wait. |
+| 🧩 | **Survives SponsorBlock.** When an extension skips ahead, the room follows instead of fighting it — one person's skip skips it for everyone. Jump back into the part on purpose, and only the one with the extension waits at its end. An ad that freezes one player makes the room wait. |
 | 💾 | **One-file backup.** Download everything — accounts, rooms, statistics, pictures — and upload it back to restore. Optionally encrypted with a password. |
 | 📊 | **Statistics.** Watch time, videos played, per-room leaderboards and a two-week activity chart, counted on the server so nobody can inflate them. |
 | 🖼️ | **Profile pictures.** Upload an avatar, cropped and resized in your browser. Admins can fix somebody else's. |
@@ -428,7 +428,6 @@ the original page opens in a window of its own, and
   everybody who is allowed to.
 - The next video from the queue or playlist opens in the same window. Bookmarks, watched marks and *wait for
   everyone* work as usual.
-- Whoever gets an ad does not lose the others: the room waits for a while, then you catch up.
 - Any link can be queued. If the room cannot play it, *Add media* says that it goes to the sync window.
 - `F11` hides the browser's address bar. The site's own fullscreen button works too.
 
@@ -451,7 +450,17 @@ the original page opens in a window of its own, and
    the icon left of the address and set *Autoplay* to *Allow Audio and Video*.
 
 Take the script from your own server, not from GitHub: the server writes its address into it, and the script
-obeys only that address. Updates come from there as well, and the room says when yours is out of date.
+obeys only that address.
+
+### When only one of you has it
+
+| | |
+|---|---|
+| **An ad** | The room waits for about 25 seconds at most, then goes on. Whoever had the ad catches up by themselves. With *wait for everyone* off, nobody waits. |
+| **SponsorBlock** | The skip counts for everybody, if that person may control the room. If they may not, or if somebody has just jumped into that part to see it, their window waits at the end of the part until the room gets there. |
+| **An ad blocker YouTube objects to** | Only that window stops, and its card says that YouTube is asking something. The others watch on. |
+| **An update of the script** | Nothing changes for the other one: each script only talks to its own room tab, so an older and a newer one watch together. Tampermonkey looks for updates by itself, the card in the room says when yours is out of date, and it keeps working until then. Should a version ever be too old for the server, only that person is asked to update, and the room does not wait for them. |
+| **A closed window, or a crashed browser** | The room goes on within seconds. The card offers to open the window again, and it joins at the right spot. |
 
 > [!NOTE]
 > Tampermonkey will tell you that the script runs on all sites. It has to, because any site can be the next
@@ -510,37 +519,15 @@ it is always obvious which path a video took.
 
 ### Age-restricted videos
 
-These need one more thing: **the cookies of a YouTube account that YouTube has
-confirmed as an adult.** Admin → Settings → Restream → *Age-restricted videos*.
+These are not restreamed. YouTube only shows them to signed-in adults, so they play in the
+[sync window](#-sync-window-for-everything-else-userscript): everybody watches on youtube.com with their own account.
 
-This was tested before it was built. Against a confirmed age-restricted video,
-every one of yt-dlp's player clients fails without an account — `web`, `mweb`,
-`tv`, `tv_simply`, `web_embedded`, `ios`, `android_vr` and the rest all answer
-"Sign in to confirm your age". OAuth login stopped working in 2024. The old
-embedded-player loophole closed in 2021. Cookies are the only road left.
+Older versions could store the cookies of a YouTube account for this. That is gone, and nothing reads the file any
+more. If you had uploaded one, delete `youtube-cookies.txt` from the data directory:
 
-> [!WARNING]
-> **Use a separate account, never your own.** YouTube can restrict or ban accounts
-> it sees being used by tools like yt-dlp. Being signed in is not enough either —
-> the account has to be one YouTube considers verified as an adult.
-
-How the app handles it:
-
-- The account is **only used when a video is actually age-restricted.** Everything
-  else is fetched anonymously, so the account is not spent on normal restreams.
-- The file is checked on upload — signed-out sessions, expired cookies and files
-  that are not a `cookies.txt` export are refused straight away.
-- It is stored readable only by the server, **never sent back** through the API,
-  kept out of the log, and **not included in backups** — re-upload it after
-  restoring onto a new server.
-- When YouTube stops accepting it, the admin panel says so: the cookies have
-  expired or been rotated, and a fresh export fixes it.
-
-**Exporting the cookies** (from yt-dlp's own guidance): open a private window, sign
-in with the separate account, open `https://www.youtube.com/robots.txt` in that same
-tab, export the youtube.com cookies as `cookies.txt` (e.g. with *Get cookies.txt
-LOCALLY*), then **close the private window without signing out** — signing out or
-keeping YouTube open makes YouTube rotate the cookies and the export stops working.
+```bash
+docker exec -u 0 watch-with-friends rm -f /data/youtube-cookies.txt
+```
 
 ### When restreaming stops working
 
