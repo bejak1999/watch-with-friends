@@ -11,6 +11,7 @@
  *                                    skips|ads|patience        SponsorBlock, ads or a blocker on one side only
  *                                    nobody|alone              the last window closes
  *                                    people                    who watches along, who has an ad
+ *                                    mixed|places|offers       playlists of YouTube, other sites, restreams and files
  *   node userscript/test/youtube.mjs watch|gated               the real YouTube
  *   node userscript/test/sites.mjs   chrome|firefox URL…       does it find the player there?
  *   node userscript/test/trace.mjs   chrome|firefox PORT URL   and if not, who touched it?

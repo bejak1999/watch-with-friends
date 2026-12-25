@@ -428,6 +428,10 @@ the original page opens in a window of its own, and
   everybody who is allowed to.
 - The next video from the queue or playlist opens in the same window. Bookmarks, watched marks and *wait for
   everyone* work as usual.
+- Playlists may mix everything. While the window is open, every YouTube video goes there, normal ones too, and
+  one follows the other without a click. Files and other sources play in the room, and the window waits for its
+  next turn. Going to a different site can take one click for the sound, unless the browser allows it there; the
+  clock waits for that click.
 - Any link can be queued. If the room cannot play it, *Add media* says that it goes to the sync window.
 - `F11` hides the browser's address bar. The site's own fullscreen button works too.
 

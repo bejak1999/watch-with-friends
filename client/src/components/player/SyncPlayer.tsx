@@ -73,7 +73,7 @@ interface Props {
   onRestreaming: (active: boolean) => void;
   /** This viewer's picture is in the sync window, not on this page. */
   onInWindow: (active: boolean) => void;
-  /** Neither embed nor restream works for this viewer. */
+  /** This one plays in the sync window here, or needs it: embed and restream both failed. */
   onElsewhere: (itemId: string) => void;
   /** Whether this viewer has the video open. With nobody left who does, the room stops. */
   onWatching: (itemId: string, state: ViewerReport) => void;
@@ -223,6 +223,12 @@ export const SyncPlayer = forwardRef<SyncPlayerHandle, Props>(function SyncPlaye
   useEffect(() => {
     onInWindow(inWindow);
   }, [inWindow, onInWindow]);
+
+  // A page in the window may first want a click or a sign-in, so the clock has to
+  // wait for the first player however long that takes.
+  useEffect(() => {
+    if (inWindow && item) onElsewhere(item.id);
+  }, [inWindow, item?.id, onElsewhere]);
 
   // Whoever watches over there is watching, however hidden this tab is.
   useEffect(() => {

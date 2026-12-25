@@ -11,6 +11,7 @@ if (!(group in GROUPS)) throw new Error('pick a group: watch or gated');
 const server = await startServer(GROUPS[group]);
 const yt = (id, title) => ({ source: 'youtube', sourceId: id, url: `https://www.youtube.com/watch?v=${id}`, title });
 const NORMAL = yt('dQw4w9WgXcQ', 'normal');
+const SHORT = yt('jNQXAC9IVRw', 'short');
 const NO_EMBED = yt('MeJVWBSsPAY', 'embedding forbidden');
 // Age-gated videos differ: HtVdAasjOgU plays in the embed without an account, this one does not.
 const GATED = yt('Tq92D6wQ1mg', 'age-gated');
@@ -73,7 +74,7 @@ const watch = [
   ['embedding forbidden: the room offers the window, one click each', async () => {
     const [chrome, firefox] = await Promise.all([launch('chrome', server.base), launch('firefox', server.base)]);
     room = await makeRoom(server);
-    await room.add(NO_EMBED, NORMAL);
+    await room.add(NO_EMBED, NORMAL, SHORT);
     const [a, b] = await Promise.all([enterRoom(chrome, server, 'alice', room.id), enterRoom(firefox, server, 'bob', room.id)]);
     const label = 'Watch it in the sync window';
     const [wa, wb] = await Promise.all([openWindow(chrome, a, label), openWindow(firefox, b, label)]);
@@ -115,6 +116,16 @@ const watch = [
     const ads = await plays(NORMAL.sourceId);
     const kept = await all((w) => w.evaluate(() => window.__same === true));
     return `${await step()}, same document ${kept}, ad polls ${ads}`;
+  }],
+  ['one runs out, and the next one starts by itself', async () => {
+    // Reported by the window once it plays, and passed on with the next heartbeat.
+    const length = await until('its length is known', async () => room.state.item?.duration, 12000).catch(explain);
+    room.socket.emit('player:seek', { position: length - 5 });
+    await until('the next one is on', async () => room.state.item?.sourceId === SHORT.sourceId, 45000).catch(explain);
+    const from = Date.now();
+    await all((w) => onVideo(w, SHORT.sourceId));
+    const ads = await plays(SHORT.sourceId, 15000).catch(explain);
+    return `after ${((Date.now() - from) / 1000).toFixed(1)}s, ${await step()}, ad polls ${ads}`;
   }],
 ];
 

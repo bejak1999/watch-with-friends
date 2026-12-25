@@ -41,6 +41,17 @@
     el.innerHTML = '<tp-yt-paper-dialog style="display:block;position:fixed;inset:100px;background:#fff">Before you continue</tp-yt-paper-dialog>';
     document.body.append(el);
   };
+  // The real site changes videos without loading a new page, if it is asked the right way.
+  if (window.__app) {
+    const app = document.createElement('ytd-app');
+    document.body.append(app);
+    app.addEventListener('yt-navigate', (e) => {
+      window.__changes = (window.__changes ?? 0) + 1;
+      history.pushState({}, '', `/watch?v=${e.detail.endpoint.watchEndpoint.videoId}`);
+      v.src = file('a.webm');
+      v.play().catch(() => {});
+    });
+  }
   v.src = file('a.webm');
   if (window.__preroll) window.ad(window.__preroll);
 </script>

@@ -1162,7 +1162,7 @@ export function initRealtime(httpServer: HttpServer): Server {
       reconcileViewers(room.id);
     });
 
-    /** The embed and the restream both failed here: this one needs the sync window. */
+    /** Somebody watches this one in the sync window, or needs it because embed and restream failed. */
     socket.on('player:elsewhere', (payload: { itemId?: string }) => {
       const room = currentRoom();
       if (!room || payload?.itemId !== room.current_item_id) return;

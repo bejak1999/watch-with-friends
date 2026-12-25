@@ -1,10 +1,10 @@
-/** Two viewers, fixture pages, no internet. `node local.mjs controls|players|series|closing|opening|moving|tabs|updates|skips|ads|patience|nobody|alone|people [case…]` */
+/** Two viewers, fixture pages, no internet. `node local.mjs controls|players|series|closing|opening|moving|tabs|updates|skips|ads|patience|nobody|alone|people|mixed|places|offers [case…]` */
 import {
   assert, clickText, enterRoom, external, launch, makeRoom, notice, openWindow, run, skipParts, skips, sleep, startFixtures, startServer, until, video,
 } from './lib.mjs';
 import fs from 'node:fs';
 
-const GROUPS = { controls: 8140, players: 8150, series: 8160, closing: 8240, opening: 8250, moving: 8260, tabs: 8270, updates: 8280, skips: 8330, ads: 8340, patience: 8350, nobody: 8370, alone: 8380, people: 8390 };
+const GROUPS = { controls: 8140, players: 8150, series: 8160, closing: 8240, opening: 8250, moving: 8260, tabs: 8270, updates: 8280, skips: 8330, ads: 8340, patience: 8350, nobody: 8370, alone: 8380, people: 8390, mixed: 8400, places: 8410, offers: 8430 };
 const group = process.argv.splice(2, 1)[0];
 if (!(group in GROUPS)) throw new Error(`pick a group: ${Object.keys(GROUPS).join(', ')}`);
 const port = GROUPS[group];
@@ -33,8 +33,10 @@ async function start(items, options) {
   [a, b] = await Promise.all([enterRoom(chrome, server, 'alice', room.id), enterRoom(firefox, server, 'bob', room.id)]);
   [wa, wb] = await Promise.all([openWindow(chrome, a), openWindow(firefox, b)]);
 }
+let clicks = 0;
 async function clickIfAsked(w) {
   if ((await notice(w)) !== 'click') return false;
+  clicks += 1;
   await w.mouse.click(400, 400);
   await sleep(700); // a second click would pause it again
   return true;
@@ -1066,9 +1068,12 @@ const skipCases = [
 ];
 
 const youtube = (id) => ({ source: 'youtube', sourceId: id, url: `https://www.youtube.com/watch?v=${id}`, title: id, duration: 90 });
-/** youtube.com is the fixture from here on, for these two windows. */
-async function pretendYouTube() {
-  await watching();
+/** youtube.com is the fixture from here on, for these windows. */
+async function pretendYouTube(...windows) {
+  if (!windows.length) {
+    await watching();
+    windows = [wa, wb];
+  }
   const html = fs.readFileSync(new URL('./fixtures/youtube.html', import.meta.url));
   // The clips too: Chrome does not let a public site fetch them from this computer.
   const answer = (name, range) => {
@@ -1079,7 +1084,7 @@ async function pretendYouTube() {
     const headers = { 'accept-ranges': 'bytes', 'content-range': `bytes ${from}-${to}/${clip.length}` };
     return { status: 206, contentType: 'video/webm', headers, body: clip.subarray(from, to + 1) };
   };
-  for (const w of [wa, wb]) {
+  for (const w of windows) {
     if (w.__youtube) continue;
     w.__youtube = true;
     await w.setRequestInterception(true);
@@ -1211,6 +1216,235 @@ const patience = [
   }],
 ];
 
-const cases = { nobody, alone, people, skips: skipCases, ads, patience, controls, players, series, closing, opening, moving, tabs, updates }[group];
+/* ---------------- one kind of video after another ---------------- */
+
+/**
+ * YouTube inside the room, imitated: the embed plays NORM…, refuses the rest like
+ * an age-restricted video, and the server can only restream REST….
+ */
+const pretendEmbeds = (p) => p.evaluate((site) => {
+  window.YT = {
+    PlayerState: { UNSTARTED: -1, ENDED: 0, PLAYING: 1, PAUSED: 2, BUFFERING: 3, CUED: 5 },
+    Player: class {
+      constructor(host, { videoId, events }) {
+        this.state = -1;
+        this.v = document.createElement('video');
+        host.replaceWith(this.v);
+        const say = (data) => { this.state = data; events.onStateChange({ data }); };
+        if (!videoId.startsWith('NORM')) {
+          setTimeout(() => events.onReady({}), 200);
+          setTimeout(() => events.onError({ data: 150 }), 400);
+          return;
+        }
+        for (const [type, data] of [['playing', 1], ['pause', 2], ['waiting', 3], ['ended', 0]]) this.v.addEventListener(type, () => say(data));
+        this.v.addEventListener('loadedmetadata', () => events.onReady({}), { once: true });
+        this.v.src = `${site}/media/a.webm`;
+      }
+      playVideo() { if (this.v.src) this.v.play().catch(() => undefined); }
+      pauseVideo() { this.v.pause(); }
+      seekTo(t) { this.v.currentTime = t; }
+      getCurrentTime() { return this.v.currentTime; }
+      getDuration() { return this.v.duration || 0; }
+      getPlayerState() { return this.state; }
+      getVideoLoadedFraction() { return 1; }
+      getVolume() { return this.v.volume * 100; }
+      setVolume(n) { this.v.volume = n / 100; }
+      isMuted() { return this.v.muted; }
+      mute() { this.v.muted = true; }
+      unMute() { this.v.muted = false; }
+      setPlaybackRate(n) { this.v.playbackRate = n; }
+      getAvailableQualityLevels() { return []; }
+      getPlaybackQuality() { return 'auto'; }
+      setPlaybackQuality() {}
+      destroy() { this.v.remove(); }
+    },
+  };
+  const real = window.fetch;
+  window.fetch = async (url, options) => {
+    if (!String(url).endsWith('/restream/resolve')) return real(url, options);
+    await new Promise((r) => setTimeout(r, 1500)); // yt-dlp takes its time
+    const ok = JSON.parse(options.body).sourceId.startsWith('REST');
+    const answer = ok ? { url: `${site}/media/a.webm`, kind: 'file' } : { error: 'This video is age-restricted', kind: 'login' };
+    return new Response(JSON.stringify(answer), { status: ok ? 200 : 502, headers: { 'content-type': 'application/json' } });
+  };
+}, site);
+const direct = (name) => ({ source: 'direct', sourceId: `${site}/media/${name}`, url: `${site}/media/${name}`, title: name });
+const stage = (p) => p.evaluate(() => document.querySelector('.stage')?.innerText ?? '');
+
+/** Both windows are open on something harmless, and www.youtube.com is ours from here on. */
+async function prepare() {
+  await start([page('plain.html')]);
+  await bothPlay();
+  await pretendYouTube();
+  await Promise.all([...[wa, wb].map((w) => w.evaluateOnNewDocument(() => { window.__app = true; })), ...[a, b].map(pretendEmbeds)]);
+}
+/** Opens the window from the notice in the room. It stays empty for a moment, so that it never sees the real YouTube. */
+async function openHere(browser, p) {
+  await p.evaluate(() => {
+    if (window.__open) return;
+    window.__open = window.open;
+    window.open = (url, ...rest) => {
+      const w = window.__open.call(window, 'about:blank', ...rest);
+      setTimeout(() => { w.location.href = new URL(url, location.href).href; }, 1500);
+      return w;
+    };
+  });
+  const w = await openWindow(browser, p, 'sync window');
+  await Promise.all([pretendYouTube(w), w.evaluateOnNewDocument(() => { window.__app = true; })]);
+  return w;
+}
+/** Plays these one after another as a saved playlist. */
+async function playlist(items) {
+  const list = await server.api('alice', 'POST', '/playlists', { name: `Mix ${Date.now()}`, items, isShared: true });
+  await server.api('alice', 'POST', `/playlists/${list.id}/play/${room.id}`, {});
+}
+const inRoom = async (p, w) => { const v = await video(p); return Boolean(v && !v.paused && v.t > 0.2) && (!w || (await video(w))?.paused !== false); };
+/** This one is on for both: in their windows, or in the room with the windows quiet. */
+async function isOn(item, where) {
+  const from = Date.now();
+  const before = clicks;
+  if (where === 'window') {
+    await Promise.all([at(wa, item.sourceId), at(wb, item.sourceId)]);
+    await bothPlay();
+  } else {
+    await until(`${item.title} plays in the room`, async () => (await inRoom(a, wa)) && (await inRoom(b, wb)), 15000)
+      .catch(async (err) => { throw new Error(`${err.message}: alice sees "${(await stage(a)).slice(0, 160)}", bob "${(await stage(b)).slice(0, 160)}"`); });
+  }
+  const took = (Date.now() - from) / 1000;
+  const [x, y] = where === 'window' ? [wa, wb] : [a, b];
+  let g;
+  await until(`${item.title}: in step`, async () => {
+    const [v, u] = await Promise.all([video(x), video(y)]);
+    g = v.t - u.t - ((v.at - u.at) / 1000) * (v.paused ? 0 : v.rate);
+    return Math.abs(g) < 1.3 && Math.abs(v.t - room.now()) < 2;
+  }, 9000);
+  const missed = room.now() - (Date.now() - from) / 1000;
+  assert(room.now() < 12 && missed < 1.5, `${item.title} is already at ${room.now().toFixed(1)}`);
+  return `${item.title} ${took.toFixed(1)}s${clicks > before ? ` with ${clicks - before} click(s)` : ''}`;
+}
+/** Let it run out, and see the next one start by itself. */
+async function runsOutInto(item, where) {
+  const length = room.state.item.duration;
+  assert(length > 0, `${room.state.item.title} has no length`);
+  room.socket.emit('player:seek', { position: length - 2.5 });
+  await until(`${item.title} is next`, async () => room.state.item?.title === item.title, 12000);
+  return isOn(item, where);
+}
+const GATED = [1, 2, 3].map((n) => ({ ...youtube(`GATED00000${n}`), title: `restricted ${n}` }));
+const NORMAL = [1, 2].map((n) => ({ ...youtube(`NORMAL0000${n}`), title: `normal ${n}` }));
+const RESTREAM = { ...youtube('RESTREAM001'), title: 'restream' };
+const OTHER = [1, 2].map((n) => ({ ...page(`plain.html?other${n}`), title: `other site ${n}`, duration: 90 }));
+
+const mixed = [
+  ['three age-restricted ones in a row change by themselves', async () => {
+    await prepare();
+    await playlist(GATED);
+    const said = [await isOn(GATED[0], 'window')];
+    said.push(await runsOutInto(GATED[1], 'window'), await runsOutInto(GATED[2], 'window'));
+    const [x, y] = await Promise.all([wa, wb].map((w) => w.evaluate(() => window.__changes)));
+    assert(x === 2 && y === 2, `changed ${x} and ${y} times without a new page`);
+    return said.join(', ');
+  }],
+  ['the length is learned after such a change, and it is the right one', async () => {
+    if (!room) await prepare();
+    const [first, second] = GATED.map((item) => ({ ...item, duration: undefined }));
+    await playlist([first, second]);
+    await isOn(first, 'window');
+    const known = async (item) => {
+      const from = Date.now();
+      await until('its length is known', async () => room.state.item?.title === item.title && room.state.item.duration > 0, 12000);
+      assert(Math.abs(room.state.item.duration - 90) < 1.5, `taken for ${room.state.item.duration}s`);
+      return `${((Date.now() - from) / 1000).toFixed(1)}s`;
+    };
+    const said = [await known(first)];
+    await runsOutInto(second, 'window');
+    said.push(await known(second));
+    return `after ${said.join(' and ')}`;
+  }],
+  ['age-restricted, another site, a file in the room, another site, age-restricted', async () => {
+    if (!room) await prepare();
+    const items = [GATED[0], OTHER[0], direct('b.webm'), OTHER[1], GATED[1]];
+    await playlist(items);
+    const said = [await isOn(items[0], 'window')];
+    for (const item of items.slice(1)) said.push(await runsOutInto(item, item.source === 'direct' ? 'room' : 'window'));
+    return said.join(', ');
+  }],
+];
+
+const offers = [
+  ['the first restricted one in the middle of a playlist: one click each, then it goes on by itself', async () => {
+    if (!room) await prepare();
+    await Promise.all([wa.close(), wb.close()]);
+    [wa, wb] = [null, null];
+    await sleep(2500);
+    await playlist([NORMAL[0], GATED[0], NORMAL[1], GATED[1]]);
+    const said = [await isOn(NORMAL[0], 'room')];
+    room.socket.emit('player:seek', { position: 87.5 });
+    await until('the restricted one is next', async () => room.state.item?.title === GATED[0].title, 12000);
+    await Promise.all([a, b].map((p) => until('the room offers the window', async () => (await stage(p)).includes('Watch it in the sync window'), 9000)));
+    [wa, wb] = await Promise.all([openHere(chrome, a), openHere(firefox, b)]);
+    said.push(await isOn(GATED[0], 'window'), await runsOutInto(NORMAL[1], 'window'), await runsOutInto(GATED[1], 'window'));
+    return said.join(', ');
+  }],
+  ['one has the window, the other does not: a normal one runs in both places, a restricted one waits for nobody', async () => {
+    if (!room) await prepare();
+    await wb.close();
+    await sleep(2500);
+    await playlist([NORMAL[0], GATED[0]]);
+    await until('alice in her window, bob in the room', async () => { await clickIfAsked(wa); const [v, u] = await Promise.all([video(wa), video(b)]); return v && u && !v.paused && !u.paused && Math.abs(v.t - u.t) < 1.5; }, 15000);
+    room.socket.emit('player:seek', { position: 87.5 });
+    await until('the restricted one is next', async () => room.state.item?.title === GATED[0].title, 12000);
+    await running(wa);
+    await undisturbed(wa, 9000, 'the other one has no window');
+    await until('bob is offered the window', async () => (await stage(b)).includes('Watch it in the sync window'), 3000);
+    await pill(a, 'bob is not watching');
+    wb = await openHere(firefox, b);
+    await bothPlay();
+    return inStep();
+  }],
+  // Last, because alice leaves: Chrome would start without being asked, and then somebody is watching.
+  ['back on YouTube and nobody clicks for a while: nothing is missed', async () => {
+    if (!room) await prepare();
+    await playlist([OTHER[0], GATED[0]]);
+    await isOn(OTHER[0], 'window');
+    await Promise.all([a.close(), wa.close()]);
+    room.socket.emit('player:seek', { position: 87.5 });
+    await until('the restricted one is next', async () => room.state.item?.title === GATED[0].title, 12000);
+    await at(wb, 'GATED');
+    await tells(wb, 'click');
+    await sleep(18000);
+    assert(room.now() < 1, `it ran on to ${room.now().toFixed(1)} with nobody watching`);
+    await running(wb);
+    const { t } = await video(wb);
+    assert(t < 4, `begins at ${t.toFixed(1)}`);
+  }],
+];
+
+const places = [
+  ['with the window open, a normal one and one for the restream follow there too', async () => {
+    await prepare();
+    await playlist([GATED[0], NORMAL[0], RESTREAM, GATED[1]]);
+    const said = [await isOn(GATED[0], 'window')];
+    for (const item of [NORMAL[0], RESTREAM, GATED[1]]) said.push(await runsOutInto(item, 'window'));
+    return said.join(', ');
+  }],
+  ['with the window closed: normal and restream play in the room, an age-restricted one asks for the window', async () => {
+    if (!room) await prepare();
+    await Promise.all([wa.close(), wb.close()]);
+    await Promise.all([says(a, 'Open the sync window'), says(b, 'Open the sync window')]).catch(() => undefined);
+    [wa, wb] = [null, null];
+    await playlist([NORMAL[0], RESTREAM, NORMAL[1], GATED[2]]);
+    const said = [await isOn(NORMAL[0], 'room')];
+    said.push(await runsOutInto(RESTREAM, 'room'), await runsOutInto(NORMAL[1], 'room'));
+    room.socket.emit('player:seek', { position: 87.5 });
+    await until('the restricted one is next', async () => room.state.item?.title === GATED[2].title, 12000);
+    await Promise.all([a, b].map((p) => until('the room offers the window', async () => (await stage(p)).includes('Watch it in the sync window'), 9000)));
+    await sleep(17000);
+    assert(room.now() < 1, `with nobody watching it ran on to ${room.now().toFixed(1)}`);
+    return said.join(', ');
+  }],
+];
+
+const cases = { nobody, alone, people, mixed, places, offers, skips: skipCases, ads, patience, controls, players, series, closing, opening, moving, tabs, updates }[group];
 if (process.env.WWF_LOG) process.on('exit', () => console.log(server.log.filter((l) => /client|sync/.test(l)).slice(-60).join('\n')));
 await run(group, cases);
