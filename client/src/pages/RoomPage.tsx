@@ -475,6 +475,7 @@ export function RoomPage() {
             canQueue={canQueue}
             onInWindow={setInWindow}
             onElsewhere={actions.reportElsewhere}
+            onWatching={actions.reportWatching}
             onIntent={onIntent}
             onFollowPage={actions.followPage}
             onTitle={actions.reportTitle}

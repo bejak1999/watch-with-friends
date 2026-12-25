@@ -1,10 +1,10 @@
-/** Two viewers, fixture pages, no internet. `node local.mjs controls|players|series|closing|opening|moving|tabs|updates|skips|ads|patience [case…]` */
+/** Two viewers, fixture pages, no internet. `node local.mjs controls|players|series|closing|opening|moving|tabs|updates|skips|ads|patience|nobody|alone [case…]` */
 import {
   assert, clickText, enterRoom, external, launch, makeRoom, notice, openWindow, run, skipParts, skips, sleep, startFixtures, startServer, until, video,
 } from './lib.mjs';
 import fs from 'node:fs';
 
-const GROUPS = { controls: 8140, players: 8150, series: 8160, closing: 8240, opening: 8250, moving: 8260, tabs: 8270, updates: 8280, skips: 8330, ads: 8340, patience: 8350 };
+const GROUPS = { controls: 8140, players: 8150, series: 8160, closing: 8240, opening: 8250, moving: 8260, tabs: 8270, updates: 8280, skips: 8330, ads: 8340, patience: 8350, nobody: 8370, alone: 8380 };
 const group = process.argv.splice(2, 1)[0];
 if (!(group in GROUPS)) throw new Error(`pick a group: ${Object.keys(GROUPS).join(', ')}`);
 const port = GROUPS[group];
@@ -402,21 +402,23 @@ const opening = [
     await bothPlay();
     return inStep();
   }],
-  ['everybody closed: the room moves on, and the next one waits to be opened', async () => {
+  ['everybody closed near the end: it stays on that video, and goes on to the next one from there', async () => {
     await watching();
     await room.add(page('short.html'), page('plain.html?last'));
     room.socket.emit('player:select', { itemId: room.queue.at(-2).id });
     await Promise.all([at(wa, 'short'), at(wb, 'short')]);
     await bothPlay();
     await until('knows the length', async () => room.state.item?.duration > 0, 6000);
-    room.socket.emit('player:seek', { position: 12 });
+    room.socket.emit('player:seek', { position: 10 });
     await sleep(1200);
     await Promise.all([wa.close(), wb.close()]);
-    await until('the next one is up', async () => room.state.item?.sourceId.endsWith('last'), 25000);
-    await sleep(6000);
+    await until('the room stops', async () => !room.state.isPlaying, 8000);
+    await sleep(12000);
+    assert(room.state.item.sourceId.includes('short'), 'the room moved on with nobody there');
     [wa, wb] = await Promise.all([openWindow(chrome, a), openWindow(firefox, b)]);
     await bothPlay();
-    assert(room.now() < 12, `began at ${room.now()} instead of the start`);
+    await Promise.all([at(wa, 'last'), at(wb, 'last')]);
+    await bothPlay();
     return inStep();
   }],
   ['a blocked pop-up says so, and the second try works', async () => {
@@ -747,6 +749,125 @@ async function clockSets(fn) {
   return n;
 }
 
+/* ---------------- nobody has it open any more ---------------- */
+
+const stands = async (ms = 5000) => {
+  assert(!room.state.isPlaying || room.state.starting, 'the clock runs');
+  const from = room.now();
+  await sleep(ms);
+  assert(Math.abs(room.now() - from) < 0.2, `the clock went from ${from.toFixed(1)} to ${room.now().toFixed(1)}`);
+  return from;
+};
+/** The time the room's own page shows, as somebody sitting in front of it sees it. */
+const shown = (p) => p.evaluate(() => {
+  const m = document.querySelector('.controls')?.innerText.match(/(\d+):(\d\d)\s*\/|(\d+):(\d\d)/);
+  return m ? Number(m[1] ?? m[3]) * 60 + Number(m[2] ?? m[4]) : null;
+});
+const nobody = [
+  ['both windows closed: the room stops where they were', async () => {
+    await start([page('plain.html')]);
+    await bothPlay();
+    await sleep(4000);
+    const last = Math.max((await video(wa)).t, (await video(wb)).t);
+    await Promise.all([wa.close(), wb.close()]);
+    const closedAt = Date.now();
+    await until('the room stops', async () => !room.state.isPlaying, 8000);
+    const took = (Date.now() - closedAt) / 1000;
+    const from = await stands(8000);
+    assert(Math.abs(from - last) < 1.6, `closed at ${last.toFixed(1)}, stands at ${from.toFixed(1)}`);
+    const [x, y] = await Promise.all([shown(a), shown(b)]);
+    assert(Math.abs(x - from) < 1.5 && Math.abs(y - from) < 1.5, `the pages show ${x} and ${y}`);
+    return `after ${took.toFixed(1)}s, closed at ${last.toFixed(1)}, stands at ${from.toFixed(1)}`;
+  }],
+  ['one opens it again: it goes on from there by itself, the other one joins', async () => {
+    const from = room.now();
+    wa = await openWindow(chrome, a);
+    await running(wa);
+    const t = (await video(wa)).t;
+    assert(t > from - 1 && t < from + 6, `went on at ${t.toFixed(1)} instead of ${from.toFixed(1)}`);
+    await undisturbed(wa, 6000, 'watching alone');
+    wb = await openWindow(firefox, b);
+    await bothPlay();
+    return `stood at ${from.toFixed(1)}, went on at ${t.toFixed(1)}, ${await inStep()}`;
+  }],
+  ['first one, then the other: only the last one stops the room', async () => {
+    await watching();
+    await wb.close();
+    await undisturbed(wa, 9000, 'the other window closed');
+    const last = (await video(wa)).t;
+    await wa.close();
+    await until('the room stops', async () => !room.state.isPlaying, 8000);
+    assert(Math.abs(room.now() - last) < 1.6, `closed at ${last.toFixed(1)}, stands at ${room.now().toFixed(1)}`);
+  }],
+  ['play and jump with no window open: the time waits for one', async () => {
+    await a.click('.controls .btn.primary.icon');
+    await until('play got through', async () => room.state.isPlaying, 3000);
+    await stands(6000);
+    room.socket.emit('player:seek', { position: 40 });
+    await sleep(500);
+    assert(Math.abs(await stands(5000) - 40) < 0.5, `stands at ${room.now()}`);
+    [wa, wb] = await Promise.all([openWindow(chrome, a), openWindow(firefox, b)]);
+    await bothPlay();
+    assert((await video(wa)).t > 39 && (await video(wa)).t < 50, `went on at ${(await video(wa)).t}`);
+    return inStep();
+  }],
+];
+const alone = [
+  ['paused by hand, then closed: opening it does not start it', async () => {
+    await watching();
+    room.socket.emit('player:pause', {});
+    await Promise.all([paused(wa), paused(wb)]);
+    await Promise.all([wa.close(), wb.close()]);
+    await says(a, 'Open the sync window');
+    await says(b, 'Open the sync window');
+    await sleep(4000);
+    [wa, wb] = await Promise.all([openWindow(chrome, a), openWindow(firefox, b)]);
+    await until('both are there', async () => (await video(wa))?.paused && (await video(wb))?.paused, 12000);
+    await sleep(4000);
+    assert(!room.state.isPlaying, 'opening the window started the room');
+    room.socket.emit('player:play', {});
+    await bothPlay();
+    return inStep();
+  }],
+  ['the last one wanders off to another page, and comes back', async () => {
+    await watching();
+    await wb.close();
+    await says(b, 'Open the sync window');
+    await sleep(3500);
+    const last = (await video(wa)).t;
+    await wa.goto(`${site}/canvas.html`);
+    await until('the room stops', async () => !room.state.isPlaying, 9000);
+    const from = await stands(4000);
+    assert(Math.abs(from - last) < 1.6, `left at ${last.toFixed(1)}, stands at ${from.toFixed(1)}`);
+    await press(wa, 'Zurück zum Raum-Video');
+    await at(wa, 'plain.html');
+    await running(wa);
+    const t = (await video(wa)).t;
+    assert(Math.abs(t - from) < 5, `went on at ${t.toFixed(1)} instead of ${from.toFixed(1)}`);
+    return `left at ${last.toFixed(1)}, went on at ${t.toFixed(1)}`;
+  }],
+  ['reloading the only window loses nothing', async () => {
+    await watching();
+    if (!wb.isClosed()) { await wb.close(); await says(b, 'Open the sync window'); await sleep(3500); }
+    const before = (await video(wa)).t;
+    await wa.reload({ waitUntil: 'domcontentloaded' });
+    await running(wa);
+    await undisturbed(wa, 6000, 'reload');
+    const gone = (await video(wa)).t - before;
+    assert(gone > 4 && gone < 16, `${gone.toFixed(1)}s went by`);
+  }],
+  ['the only one watching closes the whole room, the other one has no window', async () => {
+    await watching();
+    if (!wb.isClosed()) { await wb.close(); await says(b, 'Open the sync window'); await sleep(3500); }
+    await a.close();
+    await wa.close();
+    await until('the room stops', async () => !room.state.isPlaying, 9000);
+    await stands(4000);
+    wb = await openWindow(firefox, b);
+    await running(wb);
+  }],
+];
+
 const skipCases = [
   ["one person's skip skips it for both, once", async () => {
     await start([page('plain.html')]);
@@ -977,6 +1098,6 @@ const patience = [
   }],
 ];
 
-const cases = { skips: skipCases, ads, patience, controls, players, series, closing, opening, moving, tabs, updates }[group];
+const cases = { nobody, alone, skips: skipCases, ads, patience, controls, players, series, closing, opening, moving, tabs, updates }[group];
 if (process.env.WWF_LOG) process.on('exit', () => console.log(server.log.filter((l) => /client|sync/.test(l)).slice(-60).join('\n')));
 await run(group, cases);

@@ -461,6 +461,7 @@ obeys only that address.
 | **An ad blocker YouTube objects to** | Only that window stops, and its card says that YouTube is asking something. The others watch on. |
 | **An update of the script** | Nothing changes for the other one: each script only talks to its own room tab, so an older and a newer one watch together. Tampermonkey looks for updates by itself, the card in the room says when yours is out of date, and it keeps working until then. Should a version ever be too old for the server, only that person is asked to update, and the room does not wait for them. |
 | **A closed window, or a crashed browser** | The room goes on within seconds. The card offers to open the window again, and it joins at the right spot. |
+| **The last window closes** | With nobody left watching, the room stops where you were. As soon as somebody opens the window again, it goes on from there by itself. |
 
 > [!NOTE]
 > Tampermonkey will tell you that the script runs on all sites. It has to, because any site can be the next

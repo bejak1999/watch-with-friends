@@ -5,7 +5,7 @@ import { SyncWindowCard } from './SyncWindowCard';
 import { Icon } from '../ui';
 import { diag } from '../../lib/diag';
 import { isHidden, setWindowHidden } from '../../lib/presence';
-import { syncWindow, useSyncWindow, windowUrl } from '../../lib/syncWindow';
+import { syncWindow, useSyncWindow, windowUrl, type WindowPhase } from '../../lib/syncWindow';
 
 /** Where a viewer can watch this themselves when the embed is refused. */
 function externalLink(item: QueueItem | null): string | null {
@@ -74,6 +74,8 @@ interface Props {
   onInWindow: (active: boolean) => void;
   /** Neither embed nor restream works for this viewer. */
   onElsewhere: (itemId: string) => void;
+  /** Whether this viewer has the video open. With nobody left who does, the room stops. */
+  onWatching: (itemId: string, state: { here: boolean; viaWindow: boolean; opening: boolean }) => void;
   /** The viewer used the controls of the site in the sync window. */
   onIntent: (intent: PlayerIntent) => void;
   /** They went on to another video over there. */
@@ -113,6 +115,8 @@ const STALL_GRACE_MS = 900;
  * Whoever is slower catches up with the clock instead.
  */
 const START_GRACE_MS = 5000;
+/** What a sync window shows when its viewer is not seeing the room's video. */
+const NOT_WATCHING: ReadonlySet<WindowPhase> = new Set<WindowPhase>(['leaving', 'away', 'login', 'answer', 'refused', 'no-video']);
 /** A part skipped this close to where somebody put the room is one they want to see. */
 const ROOM_SEEK_RESPECT_S = 4;
 /** Cap propagated jumps so a misbehaving player cannot spam the room. */
@@ -147,6 +151,7 @@ export const SyncPlayer = forwardRef<SyncPlayerHandle, Props>(function SyncPlaye
     onReachPlayer,
     onInWindow,
     onElsewhere,
+    onWatching,
     onIntent,
     onFollowPage,
     onTitle,
@@ -211,6 +216,30 @@ export const SyncPlayer = forwardRef<SyncPlayerHandle, Props>(function SyncPlaye
     },
     []
   );
+
+  /**
+   * Is anybody still looking at this? A window that closed, wandered off or
+   * asks for a sign-in is not. While a page loads the last answer stands.
+   */
+  const here = useRef({ itemId: '', value: true, viaWindow: false });
+  useEffect(() => {
+    if (!item) return;
+    if (here.current.itemId !== item.id) here.current = { itemId: item.id, value: true, viaWindow: false };
+    const now = here.current;
+    if (!inWindow) now.value = !loadError || reachingPlayer;
+    else if (link.window !== 'open') now.value = link.window === 'opening';
+    else if (link.itemId === item.id) {
+      now.viaWindow = true;
+      if (link.phase && link.phase !== 'loading') now.value = !NOT_WATCHING.has(link.phase);
+    }
+    const report = () =>
+      onWatching(item.id, { here: now.value, viaWindow: now.viaWindow, opening: inWindow && link.window === 'opening' });
+    report();
+    if (now.value) return;
+    // Again now and then: after a lost connection the server starts out assuming the best.
+    const timer = window.setInterval(report, 5000);
+    return () => window.clearInterval(timer);
+  }, [item?.id, inWindow, link.window, link.itemId, link.phase, loadError, reachingPlayer, onWatching]);
 
   // Latest props read inside intervals without re-creating the player.
   const live = useRef({ playback, serverOffset, armed, volume, muted, item, canControl, captionsOn });

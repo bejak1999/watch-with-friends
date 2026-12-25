@@ -38,6 +38,7 @@ export interface RoomActions {
   reportPosition(position: number): void;
   /** Neither embed nor restream works here; the clock waits for the first sync window. */
   reportElsewhere(itemId: string): void;
+  reportWatching(itemId: string, state: { here: boolean; viaWindow: boolean; opening: boolean }): void;
   reportTitle(itemId: string, title: string): void;
   /** Take the room to the page this viewer moved on to in their sync window. */
   followPage(itemId: string, url: string, title: string): void;
@@ -241,6 +242,7 @@ export function useRoom(roomId: string | undefined) {
       reportDuration: (itemId, seconds) => emit('media:duration', { itemId, duration: seconds }),
       reportPosition: (position) => emit('sync:report', { position }),
       reportElsewhere: (itemId) => emit('player:elsewhere', { itemId }),
+      reportWatching: (itemId, state) => emit('player:watching', { itemId, ...state }),
       reportTitle: (itemId, title) => emit('media:title', { itemId, title }),
       followPage: (itemId, url, title) => emit('player:follow', { itemId, url, title }),
     }),

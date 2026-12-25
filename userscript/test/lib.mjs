@@ -9,6 +9,7 @@
  *   node userscript/test/local.mjs   controls|players|series   fixture pages, no internet
  *                                    closing|opening|moving|tabs|updates   windows, tabs and versions that come and go
  *                                    skips|ads|patience        SponsorBlock, ads or a blocker on one side only
+ *                                    nobody|alone              the last window closes
  *   node userscript/test/youtube.mjs watch|gated               the real YouTube
  *   node userscript/test/sites.mjs   chrome|firefox URL…       does it find the player there?
  *   node userscript/test/trace.mjs   chrome|firefox PORT URL   and if not, who touched it?
@@ -97,8 +98,13 @@ export async function makeRoom(server, options = {}) {
   const socket = io(server.base, { path: '/socket.io', extraHeaders: { cookie: server.cookies.alice }, transports: ['websocket'] });
   cleanups.unshift(() => socket.disconnect());
   const room = { id, state: null, queue: [], members: [], waits: 0, socket };
-  socket.on('player:state', (p) => { room.state = p; });
-  socket.on('player:tick', (p) => { room.state = p; });
+  // This connection only listens. Without a word it would count as a viewer who has the video open.
+  const onState = (p) => {
+    room.state = p;
+    if (p.currentItemId) socket.emit('player:watching', { itemId: p.currentItemId, here: false });
+  };
+  socket.on('player:state', onState);
+  socket.on('player:tick', onState);
   socket.on('queue:state', (p) => { room.queue = p.queue; });
   socket.on('members:state', (p) => { room.members = p.members; });
   socket.on('sync:waiting', (p) => { if (p.waiting) room.waits += 1; });
@@ -106,7 +112,7 @@ export async function makeRoom(server, options = {}) {
   await new Promise((r) => socket.emit('room:join', { roomId: id, client: { hidden: true } }, r));
   room.now = () => {
     const s = room.state;
-    return s.isPlaying ? s.position + ((Date.now() - s.stateAt) / 1000) * s.rate : s.position;
+    return s.isPlaying && !s.starting ? s.position + ((Date.now() - s.stateAt) / 1000) * s.rate : s.position;
   };
   room.add = async (...items) => {
     socket.emit('queue:add', { items, silent: true });

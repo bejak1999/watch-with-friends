@@ -111,6 +111,8 @@ interface SocketState {
   hidden: boolean;
   /** Build of the page this browser is running, which can lag behind ours. */
   clientCommit: string | null;
+  /** Does this viewer have the video open? null until their page says so. */
+  watching: { itemId: string; here: boolean; viaWindow: boolean } | null;
 }
 
 const socketState = new WeakMap<Socket, SocketState>();
@@ -157,6 +159,14 @@ function isStarting(roomId: string): boolean {
 function whereItStands(roomId: string): { position?: number } {
   return isStarting(roomId) ? { position: roomById(roomId)?.position ?? 0 } : {};
 }
+/**
+ * Rooms the server paused because the last sync window was closed. Nobody
+ * pressed pause, so they go on by themselves once somebody opens it again.
+ */
+const heldForViewer = new Set<string>();
+const holdTimers = new Map<string, NodeJS.Timeout>();
+/** A reload or a page change is not the end of watching. */
+const NOBODY_GRACE_MS = 3000;
 /**
  * `${roomId}:${userId}` -> a "left" line not posted yet. A background tab gets
  * frozen and thawed by the browser every minute or so, and each thaw is a
@@ -223,6 +233,9 @@ export function forgetRoom(roomId: string): void {
   queueEnded.delete(roomId);
   startingSince.delete(roomId);
   patientStart.delete(roomId);
+  heldForViewer.delete(roomId);
+  clearTimeout(holdTimers.get(roomId));
+  holdTimers.delete(roomId);
 }
 
 /* ------------------------------------------------------------------ */
@@ -489,6 +502,7 @@ export function roomIsIdle(roomId: string): boolean {
  */
 function selectItem(roomId: string, itemId: string | null, autoplay: boolean, playlistId: string | null = null) {
   queueEnded.delete(roomId);
+  heldForViewer.delete(roomId);
   setRoomPlaylist(roomId, itemId ? playlistId : null);
   const room = writePlayback(roomId, { currentItemId: itemId, position: 0, isPlaying: autoplay && Boolean(itemId) });
   const media = currentMedia(room);
@@ -720,6 +734,92 @@ function endWait(roomId: string): void {
   if (was) io?.to(`room:${roomId}`).emit('sync:waiting', { waiting: false });
 }
 
+/* ---- a video nobody has open any more ---- */
+
+function isHere(st: SocketState, room: RoomRow): boolean {
+  return !st.watching || st.watching.itemId !== room.current_item_id || st.watching.here;
+}
+
+/**
+ * Everybody is still in the room, but the video ran in a sync window and the
+ * last one is gone. An empty room is a different matter (scheduleEmptyRoomFreeze),
+ * and so is an embed that fails for everybody: the clock carries that one along.
+ */
+function nobodyWatching(room: RoomRow): boolean {
+  const states = socketsIn(room.id).flatMap((s) => socketState.get(s) ?? []);
+  if (!room.current_item_id || states.length === 0 || states.some((st) => isHere(st, room))) return false;
+  return currentMedia(room)?.source === 'external' || states.some((st) => st.watching?.viaWindow);
+}
+
+/** Play was pressed with no window open: the clock waits for the first one, as for a new video. */
+function waitForViewer(room: RoomRow): boolean {
+  if (!nobodyWatching(room)) return false;
+  startingSince.set(room.id, Date.now());
+  patientStart.add(room.id);
+  return true;
+}
+
+/** Where the last viewer was. Whatever the clock has counted since then nobody has seen. */
+function lastSeenPosition(room: RoomRow): number {
+  const now = projectedPosition(room);
+  const last = socketsIn(room.id)
+    .flatMap((s) => socketState.get(s) ?? [])
+    .filter((st) => st.reportedAt > (lastAdvance.get(room.id) ?? 0))
+    .sort((x, y) => y.reportedAt - x.reportedAt)[0];
+  if (!last) return now;
+  const since = ((Date.now() - last.reportedAt) / 1000) * (room.rate || 1);
+  // Only if the clock has simply run on from there, not after somebody jumped.
+  return Math.abs(last.reportedPosition + since - now) < 3 ? Math.min(now, last.reportedPosition) : now;
+}
+
+/** Stop the clock once nobody has the video open. */
+function reconcileViewers(roomId: string): void {
+  const due = (room: RoomRow | undefined): room is RoomRow =>
+    Boolean(room && room.is_playing === 1 && !isStarting(roomId) && nobodyWatching(room));
+  if (!due(roomById(roomId))) {
+    clearTimeout(holdTimers.get(roomId));
+    holdTimers.delete(roomId);
+    return;
+  }
+  if (holdTimers.has(roomId)) return;
+  const timer = setTimeout(() => {
+    holdTimers.delete(roomId);
+    const room = roomById(roomId);
+    if (!due(room)) return;
+    const position = lastSeenPosition(room);
+    writePlayback(roomId, { isPlaying: false, position });
+    bookmark(room, position);
+    heldForViewer.add(roomId);
+    endWait(roomId);
+    emitPlayback(roomId);
+    log.info('paused - nobody has the video open any more', { room: roomId, position: Math.round(position) });
+  }, NOBODY_GRACE_MS);
+  timer.unref();
+  holdTimers.set(roomId, timer);
+}
+
+/** Somebody has it open again. A new window first has to load, so the clock waits for its player. */
+function goOnForViewer(roomId: string, opening: boolean): void {
+  if (!heldForViewer.delete(roomId)) return;
+  const room = roomById(roomId);
+  if (!room?.current_item_id || room.is_playing === 1) return;
+  if (opening) {
+    startingSince.set(roomId, Date.now());
+    patientStart.add(roomId);
+  }
+  writePlayback(roomId, { isPlaying: true });
+  emitPlayback(roomId);
+  log.info('going on - somebody has the video open again', { room: roomId, position: Math.round(room.position) });
+}
+
+/** Note the exact spot, so that "continue" lands there. Queue videos have no bookmark. */
+function bookmark(room: RoomRow, position: number): void {
+  const item = room.playlist_id ? currentMedia(room) : null;
+  if (!room.playlist_id || !item) return;
+  recordProgress(room.playlist_id, { source: item.source, sourceId: item.sourceId, title: item.title }, position);
+  recordEpisode(room.playlist_id, item.id, position, item.duration);
+}
+
 function resumeAfterWait(roomId: string) {
   const waited = waitingSince.get(roomId);
   autoPaused.set(roomId, false);
@@ -823,6 +923,7 @@ export function initRealtime(httpServer: HttpServer): Server {
       browser: describeBrowser(socket.handshake.headers['user-agent']),
       hidden: false,
       clientCommit: null,
+      watching: null,
     });
     next();
   });
@@ -884,6 +985,7 @@ export function initRealtime(httpServer: HttpServer): Server {
       const wasOnlineElsewhere = onlineUserIds(roomId).has(state.user.id);
       state.roomId = roomId;
       state.buffering = false;
+      state.watching = null;
       socket.join(`room:${roomId}`);
       // Somebody is watching again, so the room is not abandoned after all.
       cancelEmptyRoomFreeze(roomId);
@@ -923,6 +1025,7 @@ export function initRealtime(httpServer: HttpServer): Server {
       state.roomId = null;
       emitMembers(roomId);
       reconcileBuffering(roomId);
+      reconcileViewers(roomId);
       if (!onlineUserIds(roomId).has(state.user.id)) systemMessageTo(roomId, `${state.user.displayName} left`);
       if (onlineUserIds(roomId).size === 0) scheduleEmptyRoomFreeze(roomId);
     });
@@ -939,6 +1042,8 @@ export function initRealtime(httpServer: HttpServer): Server {
         return;
       }
       const pos = typeof payload?.position === 'number' ? payload.position : whereItStands(room.id).position ?? projectedPosition(room);
+      heldForViewer.delete(room.id);
+      waitForViewer(room);
       writePlayback(room.id, { isPlaying: true, position: pos });
       endWait(room.id);
       emitPlayback(room.id);
@@ -948,14 +1053,10 @@ export function initRealtime(httpServer: HttpServer): Server {
       if (!guard('control')) return;
       const room = currentRoom()!;
       const pos = typeof payload?.position === 'number' ? payload.position : whereItStands(room.id).position ?? projectedPosition(room);
+      heldForViewer.delete(room.id);
       writePlayback(room.id, { isPlaying: false, position: pos });
-      // The heartbeat only records while playing, so note the exact spot now:
-      // "continue" should land where it was paused, not up to 5s before.
-      const item = room.playlist_id ? currentMedia(room) : null;
-      if (room.playlist_id && item) {
-        recordProgress(room.playlist_id, { source: item.source, sourceId: item.sourceId, title: item.title }, pos);
-        recordEpisode(room.playlist_id, item.id, pos, item.duration);
-      }
+      // The heartbeat only records while playing, and only every 5s.
+      bookmark(room, pos);
       endWait(room.id);
       emitPlayback(room.id);
     });
@@ -966,7 +1067,8 @@ export function initRealtime(httpServer: HttpServer): Server {
       const pos = Math.max(0, Number(payload?.position) || 0);
       const playing = payload?.play ?? room.is_playing === 1;
       // Somebody chose this spot; a player starting up must not move it.
-      startingSince.delete(room.id);
+      if (!playing || !waitForViewer(room)) startingSince.delete(room.id);
+      if (playing) heldForViewer.delete(room.id);
       writePlayback(room.id, { position: pos, isPlaying: playing });
       // Seeking into playback overrides a wait exactly like pressing play. A
       // seek that leaves the room paused lets the wait carry on.
@@ -1031,6 +1133,17 @@ export function initRealtime(httpServer: HttpServer): Server {
         state.buffering = false;
         reconcileBuffering(room.id);
       }
+    });
+
+    /** Whether this viewer has the video open - in the room, or in their sync window. */
+    socket.on('player:watching', (payload: { itemId?: string; here?: boolean; viaWindow?: boolean; opening?: boolean }) => {
+      const room = currentRoom();
+      if (!room || !payload?.itemId || payload.itemId !== room.current_item_id) return;
+      const before = state.watching;
+      state.watching = { itemId: payload.itemId, here: payload.here !== false, viaWindow: Boolean(payload.viaWindow) };
+      const back = state.watching.here && before?.itemId === payload.itemId && !before.here;
+      if (back) goOnForViewer(room.id, Boolean(payload.opening));
+      reconcileViewers(room.id);
     });
 
     /** The embed and the restream both failed here: this one needs the sync window. */
@@ -1361,6 +1474,7 @@ export function initRealtime(httpServer: HttpServer): Server {
       });
       emitMembers(roomId);
       reconcileBuffering(roomId);
+      reconcileViewers(roomId);
       if (!onlineUserIds(roomId).has(state.user.id)) announceLeaveLater(roomId, state.user);
       // Freeze an abandoned room, but only if it stays abandoned.
       if (onlineUserIds(roomId).size === 0) scheduleEmptyRoomFreeze(roomId);
@@ -1379,6 +1493,7 @@ export function initRealtime(httpServer: HttpServer): Server {
       if (payload) io.to(key).emit('player:tick', payload);
 
       giveUpOnStuckViewers(roomId);
+      reconcileViewers(roomId);
 
       const room = roomById(roomId);
       if (!room || room.is_playing !== 1) continue;
@@ -1405,7 +1520,7 @@ export function initRealtime(httpServer: HttpServer): Server {
       for (const s of socketsIn(roomId)) {
         const st = socketState.get(s);
         // One person with two tabs open is still one person watching.
-        if (st && !st.buffering) watching.add(st.user.id);
+        if (st && !st.buffering && isHere(st, room)) watching.add(st.user.id);
       }
       // Nobody has the video open yet, so nobody has watched anything either.
       if (patientStart.has(roomId) && isStarting(roomId)) continue;
