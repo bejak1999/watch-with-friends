@@ -3,6 +3,7 @@ import { api, type Member, type RoomSnapshot } from '../../lib/api';
 import { useApp } from '../../state/AppState';
 import { Avatar, CopyButton, Icon } from '../ui';
 import { formatTime } from '../../lib/format';
+import { isWatching, statusTag, statusText } from '../../lib/viewerStatus';
 
 interface Props {
   room: RoomSnapshot;
@@ -17,6 +18,8 @@ export function PeoplePanel({ room, members, myUserId, onChanged }: Props) {
   const inviteUrl = `${window.location.origin}/join/${room.inviteToken}`;
 
   const online = members.filter((m) => m.online && !m.banned);
+  const watching = online.filter(isWatching);
+  const idle = online.filter((m) => !isWatching(m));
   const offline = members.filter((m) => !m.online && !m.banned);
   const banned = members.filter((m) => m.banned);
 
@@ -62,8 +65,13 @@ export function PeoplePanel({ room, members, myUserId, onChanged }: Props) {
           </div>
           <div className="row" style={{ gap: 6 }}>
             {m.role !== 'member' && <span className="tag accent">{m.role}</span>}
-            {m.buffering && <span className="tag">buffering…</span>}
-            {offBy != null && !m.buffering && (
+            {m.online && m.status && (
+              <span className={`tag${isWatching(m) ? '' : ' absent'}`} title={`${m.displayName} ${statusText(m.status)}`}>
+                {statusTag(m.status)}
+              </span>
+            )}
+            {m.buffering && !m.status && <span className="tag">buffering…</span>}
+            {offBy != null && !m.buffering && !m.status && (
               <span className="tiny faint" title="Difference from the room clock">
                 {offBy > 0 ? '+' : ''}
                 {formatTime(Math.abs(offBy))} off
@@ -156,9 +164,16 @@ export function PeoplePanel({ room, members, myUserId, onChanged }: Props) {
         </div>
 
         <div className="nav-section" style={{ padding: '6px 6px 4px' }}>
-          Watching now — {online.length}
+          Watching now — {watching.length}
         </div>
-        {online.map(renderPerson)}
+        {watching.map(renderPerson)}
+
+        {idle.length > 0 && (
+          <>
+            <div className="nav-section" style={{ padding: '12px 6px 4px' }}>In the room, not watching — {idle.length}</div>
+            {idle.map(renderPerson)}
+          </>
+        )}
 
         {offline.length > 0 && (
           <>

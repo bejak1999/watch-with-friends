@@ -12,6 +12,7 @@
 import { useSyncExternalStore } from 'react';
 import { diag, type DiagLevel } from './diag';
 import { api, type PlaybackState, type QueueItem } from './api';
+import type { ViewerStatus } from './viewerStatus';
 
 /** Has to match the userscript's PROTOCOL for the two to understand each other. */
 const PROTOCOL = 1;
@@ -93,6 +94,8 @@ export interface RoomClock {
   serverOffset: number;
   canControl: boolean;
   canFollow: boolean;
+  /** The others, as far as there is something to say about them. */
+  people: Array<{ name: string; status: ViewerStatus | null; holds: boolean }>;
 }
 
 /** Silent for longer than this and the window is gone. */
@@ -101,7 +104,8 @@ const SILENT_MS = 10_000;
 const SILENT_HIDDEN_MS = 130_000;
 /** Between two pages nobody speaks; a slow site needs a while to answer. */
 const TURNING_MS = 25_000;
-const LEFT_MS = 8000;
+/** Closed, or on to the next page? That one speaks up within a tenth of a second. */
+const LEFT_MS = 1500;
 
 function randomId(): string {
   return Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, '0')).join('');
@@ -238,6 +242,7 @@ class SyncWindow {
 
     this.last = msg;
     this.heardAt = Date.now();
+    if (msg.phase === 'leaving') window.setTimeout(() => this.checkAlive(), LEFT_MS + 50);
     if (msg.phase === 'loading') this.turning = true;
     else if (msg.phase !== 'leaving') this.turning = false;
     this.set({
@@ -274,7 +279,7 @@ class SyncWindow {
     const quiet = now - Math.max(this.heardAt, this.openedAt);
     const limit =
       this.state.phase === 'leaving'
-        ? // The old page only goes once the new one has answered, so the next word is due soon.
+        ? // The old page only goes once the new one has answered, so the next word is due at once.
           LEFT_MS
         : this.state.window === 'opening' || this.turning
           ? TURNING_MS
@@ -344,6 +349,7 @@ class SyncWindow {
       offset: clock.serverOffset,
       canControl: clock.canControl,
       canFollow: clock.canFollow,
+      people: clock.people,
     });
   }
 

@@ -1,3 +1,5 @@
+import type { ViewerStatus } from './viewerStatus';
+
 export class ApiError extends Error {
   status: number;
   /** Seconds to wait before retrying, sent with 429 responses. */
@@ -198,6 +200,8 @@ export interface Member {
   buffering: boolean;
   /** Seconds away from the room clock; null while in line (or unknown). */
   drift: number | null;
+  /** What keeps them from watching along, if anything. */
+  status: ViewerStatus | null;
 }
 
 export interface ChatMessage {

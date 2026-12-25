@@ -10,6 +10,7 @@
  *                                    closing|opening|moving|tabs|updates   windows, tabs and versions that come and go
  *                                    skips|ads|patience        SponsorBlock, ads or a blocker on one side only
  *                                    nobody|alone              the last window closes
+ *                                    people                    who watches along, who has an ad
  *   node userscript/test/youtube.mjs watch|gated               the real YouTube
  *   node userscript/test/sites.mjs   chrome|firefox URL…       does it find the player there?
  *   node userscript/test/trace.mjs   chrome|firefox PORT URL   and if not, who touched it?

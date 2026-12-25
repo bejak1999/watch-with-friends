@@ -1,10 +1,10 @@
-/** Two viewers, fixture pages, no internet. `node local.mjs controls|players|series|closing|opening|moving|tabs|updates|skips|ads|patience|nobody|alone [case…]` */
+/** Two viewers, fixture pages, no internet. `node local.mjs controls|players|series|closing|opening|moving|tabs|updates|skips|ads|patience|nobody|alone|people [case…]` */
 import {
   assert, clickText, enterRoom, external, launch, makeRoom, notice, openWindow, run, skipParts, skips, sleep, startFixtures, startServer, until, video,
 } from './lib.mjs';
 import fs from 'node:fs';
 
-const GROUPS = { controls: 8140, players: 8150, series: 8160, closing: 8240, opening: 8250, moving: 8260, tabs: 8270, updates: 8280, skips: 8330, ads: 8340, patience: 8350, nobody: 8370, alone: 8380 };
+const GROUPS = { controls: 8140, players: 8150, series: 8160, closing: 8240, opening: 8250, moving: 8260, tabs: 8270, updates: 8280, skips: 8330, ads: 8340, patience: 8350, nobody: 8370, alone: 8380, people: 8390 };
 const group = process.argv.splice(2, 1)[0];
 if (!(group in GROUPS)) throw new Error(`pick a group: ${Object.keys(GROUPS).join(', ')}`);
 const port = GROUPS[group];
@@ -17,7 +17,9 @@ const older = (js) => js.replace(/const VERSION = '[^']+'/, "const VERSION = '0.
 const replaceable = (js) => js
   .replace(/const VERSION = ('[^']+')/, "const VERSION = GM_getValue('test:version', $1)")
   .replace(/const PROTOCOL = (\d+)/, "const PROTOCOL = GM_getValue('test:protocol', $1)");
-const scripts = group === 'updates' ? [{ script: replaceable }, { script: older }] : [{}, {}];
+/** Names are out of the page's reach, and so out of ours. */
+const readable = (js) => js.replace("mode: 'closed'", "mode: 'open'");
+const scripts = group === 'updates' ? [{ script: replaceable }, { script: older }] : [{ script: readable }, { script: readable }];
 const [chrome, firefox] = await Promise.all([launch('chrome', server.base, scripts[0]), launch('firefox', server.base, scripts[1])]);
 
 let room, a, b, wa, wb;
@@ -868,6 +870,117 @@ const alone = [
   }],
 ];
 
+/* ---------------- who watches along, and who does not ---------------- */
+
+const pills = (p) => p.evaluate(() => [...document.querySelectorAll('.stage-badges .pill')].map((e) => e.innerText.trim()).join(' | '));
+const pill = (p, text, timeout = 4000) => until(`the page says "${text}"`, async () => (await pills(p)).includes(text), timeout);
+/** The words of the notice in the window. */
+const reads = (w) => w.evaluate(() => { const n = document.querySelector('[data-wwf-notice]'); return n ? (n.shadowRoot ?? n).textContent : ''; }).catch(() => '');
+const read = (w, text, timeout = 4000) => until(`the window says "${text}"`, async () => (await reads(w)).includes(text), timeout);
+const list = async (p) => {
+  await p.evaluate(() => [...document.querySelectorAll('button')].find((b) => /^People/.test(b.innerText.trim()))?.click());
+  await sleep(200);
+  return p.evaluate(() => document.querySelector('.side-body')?.innerText ?? '');
+};
+/** Everything these pages said while `what` happened. */
+async function heard(pages, look, ms, what) {
+  const said = pages.map(() => new Map());
+  const from = Date.now();
+  const busy = what();
+  busy.catch(() => undefined); // reported by the await below
+  while (Date.now() - from < ms) {
+    await Promise.all(pages.map(async (p, i) => { const t = await look(p).catch(() => ''); if (!said[i].has(t)) said[i].set(t, Date.now() - from); }));
+    await sleep(40);
+  }
+  await busy;
+  return said;
+}
+const people = [
+  ['a closed window: the card offers it again at once, and never speaks of opening', async () => {
+    await start([page('plain.html')]);
+    await bothPlay();
+    await inStep();
+    await Promise.all([says(a, 'Playing in the sync window'), says(b, 'Playing in the sync window')]);
+    const [x, y] = await heard([a, b], card, 3500, () => Promise.all([wa.close(), wb.close()]));
+    const took = [x, y].map((said) => {
+      const words = [...said.keys()];
+      assert(!words.some((t) => t.includes('Opening')), `the card went through: ${words.map((t) => t.split('\n')[0]).join(' > ')}`);
+      const back = [...said].find(([t]) => t.includes('Open the sync window'));
+      assert(back && back[1] < 2600, `the button came back after ${back?.[1]}ms`);
+      return back[1];
+    });
+    [wa, wb] = await Promise.all([openWindow(chrome, a), openWindow(firefox, b)]);
+    await bothPlay();
+    return `after ${took.join(' and ')}ms`;
+  }],
+  ['the others see that nothing runs there, on the page and in the window', async () => {
+    await watching();
+    await wa.close();
+    await pill(b, 'alice is not watching - no sync window open', 5000);
+    await read(wb, 'alice schaut nicht mit: hat kein Sync-Fenster offen');
+    assert(!(await pills(a)).includes('watching'), `alice reads about herself: ${await pills(a)}`);
+    const text = await list(b);
+    assert(/watching now — 1/i.test(text) && /not watching — 1/i.test(text) && text.includes('no sync window open'), `the list says: ${text}`);
+    await undisturbed(wb, 9000, 'notice');
+    assert(!(await reads(wb)), `it still covers the picture: ${await reads(wb)}`);
+    await wb.mouse.move(300, 300);
+    await wb.mouse.move(320, 310);
+    await read(wb, 'alice schaut nicht mit', 1500);
+    assert((await pills(b)).includes('alice is not watching'), 'the page forgot about it');
+    wa = await openWindow(chrome, a);
+    await bothPlay();
+    await until('both notices are gone', async () => !(await pills(b)).includes('alice') && !(await reads(wb)).includes('alice'), 4000);
+    assert(/watching now — 2/i.test(await list(b)), `the list says: ${await list(b)}`);
+    return inStep();
+  }],
+  ['a reload or the next video is not reported as somebody leaving', async () => {
+    await watching();
+    const seen = await heard([a, b], async (p) => `${await pills(p)} / ${(await card(p)).split('\n')[0]}`, 6000, async () => {
+      await wa.reload({ waitUntil: 'domcontentloaded' });
+      await sleep(1500);
+      await select(page('plain.html?next'));
+    });
+    const words = seen.flatMap((m) => [...m.keys()]);
+    // The browser may really want another click for the sound, and that is worth saying.
+    assert(!words.some((t) => /no sync window|another page|Watch this one/.test(t)), `it said: ${words.join(' > ')}`);
+    await bothPlay();
+    return inStep();
+  }],
+  ['somebody on another page', async () => {
+    await watching();
+    await bothPlay();
+    // Before it really runs, a change of address passes for the site's own redirect.
+    await says(b, 'Playing in the sync window');
+    await sleep(800);
+    await wb.goto(`${site}/canvas.html`);
+    await pill(a, 'bob is not watching - on another page', 5000);
+    await read(wa, 'bob schaut nicht mit: ist im Sync-Fenster auf einer anderen Seite');
+    await press(wb, 'Zurück zum Raum-Video');
+    await bothPlay();
+    await until('the notice is gone', async () => !(await pills(a)).includes('bob'), 4000);
+  }],
+  ['waiting for an ad says so, by name', async () => {
+    await show('AAAAAAAAAA5');
+    await bothPlay();
+    await sleep(1500);
+    await wa.evaluate(() => window.ad(6000));
+    await Promise.all([
+      pill(b, 'Waiting for alice - an ad is running there'),
+      pill(a, 'Waiting for you - an ad is running there'),
+      read(wb, 'Warte auf alice – dort läuft Werbung'),
+    ]);
+    await until('it goes on', async () => room.state.isPlaying && !room.state.waiting, 10000);
+    await bothPlay();
+    await until('nothing left to say', async () => !(await pills(b)) && !(await reads(wb)), 4000);
+  }],
+  ['and so does waiting for a slow page', async () => {
+    await select(page('slow.html'));
+    await until('the room holds', async () => { await clickIfAsked(wa); await clickIfAsked(wb); return room.state.waiting; }, 14000);
+    await Promise.all([pill(a, 'Waiting for bob - still loading'), read(wa, 'Warte auf bob – dort lädt es noch')]);
+    await bothPlay(20000);
+  }],
+];
+
 const skipCases = [
   ["one person's skip skips it for both, once", async () => {
     await start([page('plain.html')]);
@@ -1098,6 +1211,6 @@ const patience = [
   }],
 ];
 
-const cases = { nobody, alone, skips: skipCases, ads, patience, controls, players, series, closing, opening, moving, tabs, updates }[group];
+const cases = { nobody, alone, people, skips: skipCases, ads, patience, controls, players, series, closing, opening, moving, tabs, updates }[group];
 if (process.env.WWF_LOG) process.on('exit', () => console.log(server.log.filter((l) => /client|sync/.test(l)).slice(-60).join('\n')));
 await run(group, cases);

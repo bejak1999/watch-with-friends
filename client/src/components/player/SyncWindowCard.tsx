@@ -1,3 +1,4 @@
+import { useRef } from 'react';
 import type { QueueItem } from '../../lib/api';
 import { SCRIPT_URL, syncWindow, type SyncWindowState, type WindowPhase } from '../../lib/syncWindow';
 import { Icon } from '../ui';
@@ -41,7 +42,11 @@ export function SyncWindowCard({
 }) {
   const needsScript = link.script === 'missing' || link.script === 'mismatch';
   const isOpen = link.window === 'open' && link.phase !== null;
-  const phase = isOpen && link.itemId === item.id ? link.phase : null;
+  const current = isOpen && link.itemId === item.id ? link.phase : null;
+  // Closing or changing pages: say nothing new until it is clear which of the two.
+  const settled = useRef(current);
+  if (current !== 'leaving') settled.current = current;
+  const phase = settled.current;
   const stuck = phase === 'no-video' || phase === 'refused';
 
   let title: string;

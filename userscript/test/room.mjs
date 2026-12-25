@@ -39,6 +39,14 @@ const noWindow = async () => {
 const press = (p) => p.evaluate(() => document.querySelector('.controls button[title$="(space)"]').click());
 
 const files = [
+  ['who has not pressed "Join playback" is not counted as watching', async () => {
+    await enter(file('a.webm'));
+    const said = (p) => p.evaluate(() => [...document.querySelectorAll('.stage-badges .pill')].map((e) => e.innerText).join(' | '));
+    await clickText(a, 'Join playback', 8000);
+    await until('alice reads about bob', async () => (await said(a)).includes('bob is not watching yet - has not pressed'), 5000);
+    await clickText(b, 'Join playback', 8000);
+    await until('and no longer', async () => !(await said(a)), 4000);
+  }],
   ['two viewers join and are in step', async () => {
     await enter(file('a.webm'), file('b.webm'));
     await join();

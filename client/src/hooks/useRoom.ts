@@ -3,6 +3,7 @@ import type { Socket } from 'socket.io-client';
 import { getSocket, measureClockOffset } from '../lib/socket';
 import { PAGE_COMMIT } from '../lib/appVersion';
 import { isHidden, onHiddenChange } from '../lib/presence';
+import type { ViewerReport } from '../lib/viewerStatus';
 import type { ChatMessage, MediaItem, Member, PlaybackState, QueueItem, RoomSnapshot } from '../lib/api';
 
 export type RoomStatus = 'connecting' | 'ready' | 'error' | 'kicked';
@@ -38,7 +39,7 @@ export interface RoomActions {
   reportPosition(position: number): void;
   /** Neither embed nor restream works here; the clock waits for the first sync window. */
   reportElsewhere(itemId: string): void;
-  reportWatching(itemId: string, state: { here: boolean; viaWindow: boolean; opening: boolean }): void;
+  reportWatching(itemId: string, state: ViewerReport): void;
   reportTitle(itemId: string, title: string): void;
   /** Take the room to the page this viewer moved on to in their sync window. */
   followPage(itemId: string, url: string, title: string): void;

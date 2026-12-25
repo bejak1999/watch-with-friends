@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Watch With Friends – Sync-Fenster
 // @namespace    watch-with-friends
-// @version      1.1.0
+// @version      1.2.0
 // @description  Hält ein Video auf seiner Originalseite synchron mit deinem Watch-With-Friends-Raum – für alles, was sich nicht einbetten lässt (z. B. YouTube mit Altersbeschränkung). Außerhalb des Sync-Fensters tut das Skript nichts.
 // @match        *://*/*
 // @run-at       document-start
@@ -35,7 +35,7 @@
 (() => {
   'use strict';
 
-  const VERSION = '1.1.0';
+  const VERSION = '1.2.0';
   /** Ändert sich nur, wenn alte Skripte mit neuen Raum-Seiten nicht mehr reden können. */
   const PROTOCOL = 1;
   /** Trägt der eigene Server beim Ausliefern ein. */
@@ -1071,7 +1071,7 @@
    */
   class Notice {
     constructor() {
-      this.key = '';
+      this.said = '';
       this.host = null;
     }
 
@@ -1082,12 +1082,13 @@
       return el;
     }
 
-    show(key, { title, text, buttons = [], quiet = false }) {
-      if (this.key === key && this.host?.isConnected) return;
+    show(key, { title, text, buttons = [], quiet = false, names = false }) {
+      const said = `${key}|${title}`;
+      if (this.said === said && this.host?.isConnected) return;
       this.hide();
       const parent = document.body || document.documentElement;
       if (!parent) return;
-      this.key = key;
+      this.said = said;
       const host = this.box('div', {
         all: 'initial', position: 'fixed', inset: quiet ? '14px auto auto 50%' : '22px auto auto 50%', transform: 'translateX(-50%)',
         margin: '0', padding: '0', border: '0', background: 'transparent', 'z-index': '2147483647', overflow: 'visible',
@@ -1123,7 +1124,8 @@
         });
         card.append(row);
       }
-      host.append(card);
+      // Wer mit dir schaut, geht die Seite nichts an.
+      (names ? host.attachShadow({ mode: 'closed' }) : host).append(card);
       host.dataset.wwfNotice = key;
       parent.append(host);
       this.host = host;
@@ -1138,7 +1140,7 @@
     hide() {
       this.host?.remove();
       this.host = null;
-      this.key = '';
+      this.said = '';
     }
   }
 
@@ -1162,6 +1164,37 @@
     gone: { title: 'Der Raum ist nicht mehr offen', text: 'Dieses Fenster kannst du schließen. Im Raum lässt sich jederzeit ein neues öffnen.' },
     replaced: { title: 'Ein neueres Sync-Fenster hat übernommen', text: 'Dieses hier kannst du schließen.' },
   };
+
+  /** Warum bei jemand anderem im Raum gerade nichts läuft. Was hier fehlt, kennt erst eine neuere Raum-Seite. */
+  const ABSENT = {
+    closed: 'hat kein Sync-Fenster offen',
+    script: 'hat das Sync-Fenster noch nicht eingerichtet',
+    away: 'ist im Sync-Fenster auf einer anderen Seite',
+    login: 'muss sich dort erst anmelden',
+    answer: 'muss dort erst eine Abfrage beantworten',
+    click: 'muss dort erst einmal klicken',
+    refused: 'bekommt das Video dort nicht abgespielt',
+    'no-video': 'hat dort noch kein Video gefunden',
+    join: 'hat im Raum noch nicht auf „Join playback“ geklickt',
+    failed: 'bekommt das Video nicht geladen',
+  };
+  /** So lange bleibt der Hinweis über dem laufenden Video, und so lange nach einer Mausbewegung. */
+  const PEOPLE_MS = 8000;
+  const PEOPLE_AGAIN_MS = 2500;
+
+  function waitingFor(people) {
+    const holding = people.filter((p) => p.holds);
+    if (!holding.length) return TEXT.waiting.title;
+    if (holding.length > 1) return `Warte auf ${holding.map((p) => `${p.name} (${p.status === 'ad' ? 'Werbung' : 'lädt'})`).join(', ')}`;
+    return `Warte auf ${holding[0].name} – dort ${holding[0].status === 'ad' ? 'läuft Werbung' : 'lädt es noch'}`;
+  }
+
+  function aboutPeople(people) {
+    return people
+      .filter((p) => p.status)
+      .map((p) => (p.status === 'ad' ? `Bei ${p.name} läuft gerade Werbung` : `${p.name} schaut nicht mit: ${ABSENT[p.status] ?? 'dort läuft nichts'}`))
+      .join(' · ');
+  }
 
   // ---------- Agent: läuft in jedem Frame des Sync-Fensters ----------
 
@@ -1305,6 +1338,9 @@
       this.going = null;
       this.inPage = null;
       this.titled = null;
+      this.about = '';
+      this.aboutUntil = 0;
+      this.mouseAt = 0;
       this.agent = atHome ? null : new Agent((type, data) => this.fromAgent('top', null, type, data));
     }
 
@@ -1323,6 +1359,7 @@
       });
       window.addEventListener('pageshow', (e) => { if (e.persisted) this.revive(); });
       document.addEventListener('visibilitychange', () => this.publish(true));
+      window.addEventListener('mousemove', () => { this.mouseAt = Date.now(); }, { capture: true, passive: true });
 
       if (!this.atHome) this.land();
       this.publish(true);
@@ -1690,8 +1727,25 @@
       }
       if (phase === 'no-video') return show(now - this.pageAt > 40_000 ? 'no-video-long' : 'no-video');
       if (phase === 'login' || phase === 'answer' || phase === 'ad') return show(phase);
-      if (phase === 'waiting' || phase === 'ahead') return show(phase);
+      if (phase === 'waiting') return show(phase, { title: waitingFor(this.people()), names: true });
+      if (phase === 'ahead') return show(phase);
+      // Im Raum sein heißt nicht mitschauen. Über dem laufenden Bild nur kurz, sonst stört es.
+      const about = aboutPeople(this.people());
+      if (about !== this.about) {
+        this.about = about;
+        this.aboutUntil = now + PEOPLE_MS;
+      }
+      const due = now < this.aboutUntil || now - this.mouseAt < PEOPLE_AGAIN_MS || !this.room.isPlaying;
+      if (about && due && (phase === 'playing' || phase === 'paused')) {
+        return this.notice.show('people', { title: about, quiet: true, names: true });
+      }
       return this.notice.hide();
+    }
+
+    /** Die anderen im Raum, soweit es über sie etwas zu sagen gibt. */
+    people() {
+      const { people } = this.room;
+      return Array.isArray(people) ? people.filter((p) => p && typeof p.name === 'string').slice(0, 5) : [];
     }
 
     homeTick(now) {

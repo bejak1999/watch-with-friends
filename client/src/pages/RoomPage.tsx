@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useApp } from '../state/AppState';
 import { useRoom } from '../hooks/useRoom';
@@ -16,6 +16,7 @@ import type { MediaItem, Member, PlaybackState, QueueItem, RoomSnapshot } from '
 import { recentDiag } from '../lib/diag';
 import { PAGE_COMMIT } from '../lib/appVersion';
 import { useLayoutMode } from '../lib/layoutMode';
+import { isWatching, statusText, waitingText } from '../lib/viewerStatus';
 
 type Tab = 'queue' | 'playlists' | 'chat' | 'people';
 
@@ -114,6 +115,11 @@ export function RoomPage() {
       window.removeEventListener('keydown', arm, true);
     };
   }, [armed]);
+
+  const others = useMemo(
+    () => members.filter((m) => m.online && !m.banned && m.userId !== user?.id),
+    [members, user?.id]
+  );
 
   const canControl = room?.permissions.canControl ?? false;
   const canQueue = room?.permissions.canQueue ?? false;
@@ -476,6 +482,7 @@ export function RoomPage() {
             onInWindow={setInWindow}
             onElsewhere={actions.reportElsewhere}
             onWatching={actions.reportWatching}
+            others={others}
             onIntent={onIntent}
             onFollowPage={actions.followPage}
             onTitle={actions.reportTitle}
@@ -485,6 +492,7 @@ export function RoomPage() {
             onRestreaming={setRestreaming}
             onSoundBlocked={setSoundBlocked}
             onNeedsViewer={onNeedsViewer}
+            playerNeedsViewer={playerNeedsViewer}
             reachingPlayer={reachingPlayer}
             onReachPlayer={reachPlayer}
           />
@@ -592,9 +600,19 @@ export function RoomPage() {
             {waitingForBuffer && armed && !playback.isPlaying && (
               <div className="pill" style={{ height: 26 }}>
                 <span className="spinner" style={{ width: 11, height: 11, borderWidth: 1.5 }} />
-                Waiting for everyone…
+                {waitingText(members.filter((m) => m.buffering).map((m) => (m.userId === user?.id ? { ...m, displayName: 'you' } : m)))}
               </div>
             )}
+            {/* Being in the room is not the same as watching. */}
+            {currentItem &&
+              others
+                .filter((m) => m.status && !(m.buffering && waitingForBuffer && !playback.isPlaying))
+                .slice(0, 3)
+                .map((m) => (
+                  <div className={`pill viewer-pill${isWatching(m) ? '' : ' absent'}`} key={m.userId}>
+                    <span>{m.displayName} {statusText(m.status!)}</span>
+                  </div>
+                ))}
           </div>
 
           {!connected && (

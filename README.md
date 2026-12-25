@@ -454,6 +454,15 @@ obeys only that address.
 
 ### When only one of you has it
 
+Being in the room is not the same as watching, so everybody sees who does: on the picture, in the *People* tab
+and inside the sync window. While the room waits, it says for whom and why (*Waiting for Kim - an ad is running
+there*). If nothing runs for somebody, it says that too: no sync window open, on another page, a sign-in or a
+click missing, *Join playback* not pressed yet. Over a running video in the sync window the notice goes away
+after a few seconds and comes back when you move the mouse.
+
+Ads are only recognised in the sync window, and only on YouTube. Its embedded player does not tell the room
+about them, so there an ad reads as *still loading*.
+
 | | |
 |---|---|
 | **An ad** | The room waits for about 25 seconds at most, then goes on. Whoever had the ad catches up by themselves. With *wait for everyone* off, nobody waits. |

@@ -112,7 +112,7 @@ interface SocketState {
   /** Build of the page this browser is running, which can lag behind ours. */
   clientCommit: string | null;
   /** Does this viewer have the video open? null until their page says so. */
-  watching: { itemId: string; here: boolean; viaWindow: boolean } | null;
+  watching: { itemId: string; here: boolean; viaWindow: boolean; status: string | null } | null;
 }
 
 const socketState = new WeakMap<Socket, SocketState>();
@@ -357,9 +357,15 @@ function membersPayload(roomId: string) {
   const online = onlineUserIds(roomId);
   const buffering = new Set<string>();
   const drifts = new Map<string, number>();
+  const statuses = new Map<string, string | null>();
+  const itemId = roomById(roomId)?.current_item_id;
   for (const s of socketsIn(roomId)) {
     const st = socketState.get(s);
     if (!st) continue;
+    // With the room open twice, the one where the video runs counts. One that is
+    // not watching and gives no reason (about to change pages) says nothing.
+    const w = st.watching?.itemId === itemId ? st.watching : null;
+    if (w && (w.here || w.status) && statuses.get(st.user.id) !== null) statuses.set(st.user.id, w.status);
     if (st.buffering) buffering.add(st.user.id);
     if (isOff(st)) drifts.set(st.user.id, st.drift);
   }
@@ -376,6 +382,7 @@ function membersPayload(roomId: string) {
     // The difference, not the position: this list goes out every 10s, and a
     // position that old compared with a running clock looked "off" for everyone.
     drift: drifts.get(m.user_id) ?? null,
+    status: statuses.get(m.user_id) ?? null,
   }));
 }
 
@@ -736,6 +743,9 @@ function endWait(roomId: string): void {
 
 /* ---- a video nobody has open any more ---- */
 
+/** Why the video does not run for a viewer. The words for it are the client's (lib/viewerStatus.ts). */
+const VIEWER_STATUS = new Set(['ad', 'closed', 'script', 'away', 'login', 'answer', 'click', 'refused', 'no-video', 'join', 'failed']);
+
 function isHere(st: SocketState, room: RoomRow): boolean {
   return !st.watching || st.watching.itemId !== room.current_item_id || st.watching.here;
 }
@@ -841,17 +851,21 @@ function giveUpOnStuckViewers(roomId: string) {
   if (!since || Date.now() - since < MAX_WAIT_MS) return;
 
   const stuck: string[] = [];
+  let ads = 0;
   for (const s of socketsIn(roomId)) {
     const st = socketState.get(s);
     if (st?.buffering) {
       st.buffering = false;
       stuck.push(st.user.displayName);
+      if (st.watching?.status === 'ad') ads += 1;
     }
   }
   if (stuck.length > 0) {
     systemMessageTo(
       roomId,
-      `Carried on without ${stuck.join(', ')} - still buffering after ${Math.round(MAX_WAIT_MS / 1000)}s`
+      `Carried on without ${stuck.join(', ')} - ${
+        ads === stuck.length ? 'the ad there is still running' : 'still buffering'
+      } after ${Math.round(MAX_WAIT_MS / 1000)}s`
     );
     log.warn('gave up on stuck viewers', { room: roomId, stuck, afterMs: Date.now() - since });
   }
@@ -1136,11 +1150,13 @@ export function initRealtime(httpServer: HttpServer): Server {
     });
 
     /** Whether this viewer has the video open - in the room, or in their sync window. */
-    socket.on('player:watching', (payload: { itemId?: string; here?: boolean; viaWindow?: boolean; opening?: boolean }) => {
+    socket.on('player:watching', (payload: { itemId?: string; here?: boolean; viaWindow?: boolean; opening?: boolean; status?: string | null }) => {
       const room = currentRoom();
       if (!room || !payload?.itemId || payload.itemId !== room.current_item_id) return;
       const before = state.watching;
-      state.watching = { itemId: payload.itemId, here: payload.here !== false, viaWindow: Boolean(payload.viaWindow) };
+      const status = VIEWER_STATUS.has(String(payload.status)) ? String(payload.status) : null;
+      state.watching = { itemId: payload.itemId, here: payload.here !== false, viaWindow: Boolean(payload.viaWindow), status };
+      if (before?.itemId !== payload.itemId || before.status !== status) emitMembers(room.id);
       const back = state.watching.here && before?.itemId === payload.itemId && !before.here;
       if (back) goOnForViewer(room.id, Boolean(payload.opening));
       reconcileViewers(room.id);

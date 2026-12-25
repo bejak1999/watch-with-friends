@@ -291,6 +291,7 @@ img { display: block; max-width: 100%; }
   white-space: nowrap;
 }
 .tag.accent { background: var(--accent-soft); color: var(--accent); }
+.tag.absent { background: color-mix(in srgb, var(--warning) 18%, transparent); color: var(--warning); }
 .tag.live { background: color-mix(in srgb, var(--danger) 18%, transparent); color: var(--danger); }
 .tag.ok { background: color-mix(in srgb, var(--success) 16%, transparent); color: var(--success); }
 
@@ -1528,6 +1529,13 @@ img.avatar { object-fit: cover; }
   pointer-events: none;
 }
 .stage-badges > * { pointer-events: auto; }
+
+/* Somebody is in the room but the video does not run for them. */
+.viewer-pill { min-height: 26px; height: auto; max-width: min(420px, 80vw); padding-block: 3px; }
+.viewer-pill.absent { border: 1px solid var(--warning); }
+/* In fullscreen it comes and goes with the control bar. */
+.stage .viewer-pill { transition: opacity 0.2s; }
+.stage.idle .viewer-pill { opacity: 0; }
 
 /**
  * A restream is not the normal path - it runs on your uplink and on yt-dlp -

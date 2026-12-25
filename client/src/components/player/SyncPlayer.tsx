@@ -1,11 +1,12 @@
-import { useEffect, useImperativeHandle, useRef, useState, forwardRef } from 'react';
-import { api, type PlaybackState, type QueueItem } from '../../lib/api';
+import { useEffect, useImperativeHandle, useMemo, useRef, useState, forwardRef } from 'react';
+import { api, type Member, type PlaybackState, type QueueItem } from '../../lib/api';
 import { createAdapter, SyncWindowAdapter, type Adapter, type AdapterCallbacks, type AudioInfo, type PlayerIntent, type QualityOption } from './adapters';
 import { SyncWindowCard } from './SyncWindowCard';
 import { Icon } from '../ui';
 import { diag } from '../../lib/diag';
 import { isHidden, setWindowHidden } from '../../lib/presence';
 import { syncWindow, useSyncWindow, windowUrl, type WindowPhase } from '../../lib/syncWindow';
+import type { ViewerReport, ViewerStatus } from '../../lib/viewerStatus';
 
 /** Where a viewer can watch this themselves when the embed is refused. */
 function externalLink(item: QueueItem | null): string | null {
@@ -75,7 +76,9 @@ interface Props {
   /** Neither embed nor restream works for this viewer. */
   onElsewhere: (itemId: string) => void;
   /** Whether this viewer has the video open. With nobody left who does, the room stops. */
-  onWatching: (itemId: string, state: { here: boolean; viaWindow: boolean; opening: boolean }) => void;
+  onWatching: (itemId: string, state: ViewerReport) => void;
+  /** The others, for the notices inside the sync window. */
+  others: Member[];
   /** The viewer used the controls of the site in the sync window. */
   onIntent: (intent: PlayerIntent) => void;
   /** They went on to another video over there. */
@@ -89,6 +92,8 @@ interface Props {
    * as opposed to the reset on every new track.
    */
   onNeedsViewer: (needed: boolean, startedPlaying: boolean) => void;
+  /** The embed is stuck on such a question right now. */
+  playerNeedsViewer: boolean;
   /** Clicks go straight to the embed right now, so get out of its way. */
   reachingPlayer: boolean;
   /** Let clicks through to the embed, e.g. to read or answer its own message. */
@@ -117,6 +122,18 @@ const STALL_GRACE_MS = 900;
 const START_GRACE_MS = 5000;
 /** What a sync window shows when its viewer is not seeing the room's video. */
 const NOT_WATCHING: ReadonlySet<WindowPhase> = new Set<WindowPhase>(['leaving', 'away', 'login', 'answer', 'refused', 'no-video']);
+/** The phases of the window the others should hear about. */
+const PHASE_STATUS: Partial<Record<WindowPhase, ViewerStatus>> = {
+  ad: 'ad',
+  click: 'click',
+  login: 'login',
+  answer: 'answer',
+  refused: 'refused',
+  'no-video': 'no-video',
+  away: 'away',
+};
+/** Short enough to be a page change or a reload: not worth telling anybody. */
+const STATUS_SETTLE_MS = 800;
 /** A part skipped this close to where somebody put the room is one they want to see. */
 const ROOM_SEEK_RESPECT_S = 4;
 /** Cap propagated jumps so a misbehaving player cannot spam the room. */
@@ -147,6 +164,8 @@ export const SyncPlayer = forwardRef<SyncPlayerHandle, Props>(function SyncPlaye
     onRestreaming,
     onSoundBlocked,
     onNeedsViewer,
+    playerNeedsViewer,
+    others,
     reachingPlayer,
     onReachPlayer,
     onInWindow,
@@ -221,25 +240,65 @@ export const SyncPlayer = forwardRef<SyncPlayerHandle, Props>(function SyncPlaye
    * Is anybody still looking at this? A window that closed, wandered off or
    * asks for a sign-in is not. While a page loads the last answer stands.
    */
-  const here = useRef({ itemId: '', value: true, viaWindow: false });
+  const here = useRef<{ itemId: string; value: boolean; viaWindow: boolean; status: ViewerStatus | null }>({
+    itemId: '',
+    value: true,
+    viaWindow: false,
+    status: null,
+  });
   useEffect(() => {
     if (!item) return;
-    if (here.current.itemId !== item.id) here.current = { itemId: item.id, value: true, viaWindow: false };
+    if (here.current.itemId !== item.id) here.current = { ...here.current, itemId: item.id, value: true, viaWindow: false };
     const now = here.current;
-    if (!inWindow) now.value = !loadError || reachingPlayer;
-    else if (link.window !== 'open') now.value = link.window === 'opening';
-    else if (link.itemId === item.id) {
+    // `status` is why nothing runs for this viewer, for the others to see.
+    let status: ViewerStatus | null = null;
+    if (!inWindow) {
+      now.value = armed && (!loadError || reachingPlayer);
+      if (!armed) status = 'join';
+      else if (loadError) status = 'failed';
+      else if (playerNeedsViewer) status = 'answer';
+    } else if (link.window !== 'open') {
+      now.value = link.window === 'opening';
+      if (link.window === 'closed') status = link.script === 'missing' || link.script === 'mismatch' ? 'script' : 'closed';
+    } else if (link.itemId === item.id) {
       now.viaWindow = true;
       if (link.phase && link.phase !== 'loading') now.value = !NOT_WATCHING.has(link.phase);
+      status = link.phase === 'leaving' ? now.status : ((link.phase && PHASE_STATUS[link.phase]) ?? null);
     }
     const report = () =>
-      onWatching(item.id, { here: now.value, viaWindow: now.viaWindow, opening: inWindow && link.window === 'opening' });
+      onWatching(item.id, {
+        here: now.value,
+        viaWindow: now.viaWindow,
+        opening: inWindow && link.window === 'opening',
+        status: now.status,
+      });
+    let settle = 0;
+    if (!status || status === 'ad') now.status = status;
+    else if (status !== now.status)
+      settle = window.setTimeout(() => {
+        now.status = status;
+        report();
+      }, STATUS_SETTLE_MS);
     report();
-    if (now.value) return;
     // Again now and then: after a lost connection the server starts out assuming the best.
-    const timer = window.setInterval(report, 5000);
-    return () => window.clearInterval(timer);
-  }, [item?.id, inWindow, link.window, link.itemId, link.phase, loadError, reachingPlayer, onWatching]);
+    const timer = now.value && !status ? 0 : window.setInterval(report, 5000);
+    return () => {
+      window.clearTimeout(settle);
+      window.clearInterval(timer);
+    };
+  }, [
+    item?.id,
+    inWindow,
+    link.window,
+    link.script,
+    link.itemId,
+    link.phase,
+    armed,
+    loadError,
+    playerNeedsViewer,
+    reachingPlayer,
+    onWatching,
+  ]);
 
   // Latest props read inside intervals without re-creating the player.
   const live = useRef({ playback, serverOffset, armed, volume, muted, item, canControl, captionsOn });
@@ -407,12 +466,20 @@ export const SyncPlayer = forwardRef<SyncPlayerHandle, Props>(function SyncPlaye
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [item?.id, item?.source, item?.sourceId, restreamUrl, reloads, inWindow]);
 
+  const people = useMemo(
+    () =>
+      others
+        .filter((m) => m.status || m.buffering)
+        .map((m) => ({ name: m.displayName, status: m.status ?? null, holds: m.buffering })),
+    [others]
+  );
+
   /* ---- the sync window keeps itself in step; it only has to know the room ---- */
   useEffect(() => {
-    if (inWindow) adapterRef.current?.follow?.({ playback, serverOffset, canControl, canFollow: canControl && canQueue });
+    if (inWindow) adapterRef.current?.follow?.({ playback, serverOffset, canControl, canFollow: canControl && canQueue, people });
     else if (link.window !== 'closed') syncWindow.idle(!item);
     // Every heartbeat brings a new playback object, and the window needs those too.
-  }, [playback, serverOffset, canControl, canQueue, item?.id, item?.sourceId, inWindow, link.window]);
+  }, [playback, serverOffset, canControl, canQueue, people, item?.id, item?.sourceId, inWindow, link.window]);
 
   /* ---- volume / mute ---- */
   useEffect(() => {
